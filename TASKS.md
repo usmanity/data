@@ -29,6 +29,26 @@ token (`finances:read`) exists on abbey, and the `/data/api` route works through
 - [ ] The `data-site` token (`finances:read`) isn't used by edge mode; revoke it unless you want it for something else
 - [x] October 2026 refilled from Monarch's Oct 31 balances (sheet and hub), 2026-11-08
 
+## Music syncing (Last.fm): your to-dos
+
+Spotify already scrobbles to Last.fm, so Last.fm alone captures Spotify listening. Plan: copy the
+whole scrobble history into the hub once, then a systemd timer on abbey pulls new scrobbles every
+15-30 minutes; `/api/music/*` routes and a "last played" homepage card come after.
+
+- [ ] Create a Last.fm API key at https://www.last.fm/api/account/create (any app name; leave the
+  callback URL blank). Only the **API key** is needed, not the shared secret.
+- [ ] Put it on abbey in `~/.config/data-usmanity/lastfm.env` (outside every repo), then
+  `chmod 600 ~/.config/data-usmanity/lastfm.env`:
+  ```
+  LASTFM_USER=<your username>
+  LASTFM_API_KEY=<the key>
+  ```
+  (The key only reads public scrobbles, so pasting it to Claude in chat is also fine if ssh isn't handy.)
+- [ ] Tell Claude it's there; Claude builds the importer, backfills history, and sets up the timer.
+- [ ] Optional, only if you want skips / listening time / podcasts (Last.fm doesn't track those): request
+  "Extended streaming history" at https://www.spotify.com/account/privacy/ (Download your data). It can
+  take up to 30 days; drop the zip into `~/github/usmanity-data/private/` when it arrives.
+
 ## Now (works offline)
 
 - [ ] Try the local app: `npm run dev`, open http://localhost:8795, confirm "API ok · 1 migration applied"
@@ -58,7 +78,6 @@ token (`finances:read`) exists on abbey, and the `/data/api` route works through
 - [ ] Deploy: `npm run deploy -w hub`, then `curl https://<worker>.workers.dev/api/health`
 - [ ] Add the custom domain: `domains: ["data.usmanity.com"]` in `cloudflare.config.ts`, redeploy, `curl https://data.usmanity.com/api/health`
 - [ ] Create the GitHub repo `usmanity/data-usmanity` and push `main`
-- [ ] Move the Last.fm keys from `~/github/datahub/.env` into `packages/hub/.dev.vars` (gitignored) and `npx cf workers secrets update LASTFM_API_KEY`
 - [ ] Archive `data-api` and `data-ui` on GitHub and `data` on GitLab
 - [ ] Check the font headers after deploy: `curl -sI https://<worker>/fonts/iosevka/iosevka.css` shows `access-control-allow-origin: *` and `cache-control: public, max-age=31536000, immutable`
 
