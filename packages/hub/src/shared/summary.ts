@@ -28,6 +28,23 @@ export type ActivityItem = {
 	updated_at: number;
 };
 
-export type SummaryItem = MoneyItem | ActivityItem;
+// Interest actually charged on cards, in whole dollars (not rounded to thousands), by the month it
+// posted. "month" is the latest complete month; the month in progress is shown separately.
+export type InterestItem = {
+	kind: "interest";
+	id: string;
+	label: string;
+	updated_at: number;
+	month: string;
+	value: number; // whole dollars charged that month
+	per_day: number; // value / days in that month, cents precision
+	previous_month: string | null;
+	change: number | null; // whole dollars vs the previous month
+	so_far: { month: string; value: number } | null; // the month in progress, if it has charges yet
+	loans_estimated: number | null; // whole dollars per month: loan balance x APR / 12
+	history: { month: string; value: number }[]; // up to 12 complete months
+};
+
+export type SummaryItem = MoneyItem | ActivityItem | InterestItem;
 
 export type Summary = { items: SummaryItem[]; generated_at: string };

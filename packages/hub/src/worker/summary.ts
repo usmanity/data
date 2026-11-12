@@ -2,6 +2,7 @@ import { db } from "./db.ts";
 import { Hono } from "hono";
 import type { Summary, SummaryItem } from "../shared/summary.ts";
 import { latestBikeMileage } from "./bikes.ts";
+import { interestByMonth } from "./interest.ts";
 
 // GET /api/summary: values are rounded to thousands so the exact figures never leave the hub.
 // No token needed: this is exactly what data.usmanity.com shows publicly.
@@ -48,6 +49,36 @@ summary.get("/", async (c) => {
 			avg_change_3m: avgChange(3),
 			avg_change_6m: avgChange(6),
 			history: rows.slice(-13).map((r) => ({ month: r.month, value: toThousands(r.net_worth_cents, Math.trunc) })),
+		});
+	}
+
+	// Card interest by month. A month counts as complete once the calendar has moved past it.
+	const interestMonths = await interestByMonth().catch(() => []);
+	const thisMonth = new Date().toISOString().slice(0, 7);
+	const complete = interestMonths.filter((m) => m.month < thisMonth && m.charged_cents > 0);
+	const lastComplete = complete.at(-1);
+	if (lastComplete) {
+		const prior = complete.at(-2);
+		const current = interestMonths.find((m) => m.month === thisMonth);
+		const latestEstimate = interestMonths.findLast((m) => m.estimated_cents > 0);
+		const [y, mo] = lastComplete.month.split("-").map(Number);
+		const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+		const dollars = (cents: number) => Math.round(cents / 100);
+		items.push({
+			kind: "interest",
+			id: "interest",
+			label: "Card interest",
+			updated_at: Math.max(...interestMonths.map((m) => m.updated_at)),
+			month: lastComplete.month,
+			value: dollars(lastComplete.charged_cents),
+			per_day: Math.round(lastComplete.charged_cents / days) / 100,
+			previous_month: prior?.month ?? null,
+			change: prior ? dollars(lastComplete.charged_cents - prior.charged_cents) : null,
+			so_far: current && current.charged_cents > 0
+				? { month: current.month, value: dollars(current.charged_cents) }
+				: null,
+			loans_estimated: latestEstimate ? dollars(latestEstimate.estimated_cents) : null,
+			history: complete.slice(-12).map((m) => ({ month: m.month, value: dollars(m.charged_cents) })),
 		});
 	}
 

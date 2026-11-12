@@ -3,7 +3,7 @@ import { Line, LineChart, XAxis, YAxis } from "recharts";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
-import type { ActivityItem, MoneyItem, Summary, SummaryItem } from "../shared/summary.ts";
+import type { ActivityItem, InterestItem, MoneyItem, Summary, SummaryItem } from "../shared/summary.ts";
 
 // -123000 → "-123K"
 function thousands(dollars: number): string {
@@ -16,6 +16,13 @@ function signedDollars(dollars: number): string {
 	const k = Math.round(dollars / 1000);
 	if (k === 0) return "±$0K";
 	return `${k > 0 ? "+" : "−"}$${Math.abs(k).toLocaleString("en-US")}K`;
+}
+
+// 1234 → "$1,234"; signed: -209 → "−$209", 12 → "+$12"
+function dollars(n: number, signed = false): string {
+	const abs = `$${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+	if (!signed) return n < 0 ? `−${abs}` : abs;
+	return n > 0 ? `+${abs}` : n < 0 ? `−${abs}` : "±$0";
 }
 
 // "2026-11" → "Nov 2026"
@@ -78,7 +85,30 @@ function Stat({ term, children, className }: { term: string; children: ReactNode
 }
 
 function Item({ item }: { item: SummaryItem }) {
-	return item.kind === "activity" ? <Activity item={item} /> : <Money item={item} />;
+	if (item.kind === "activity") return <Activity item={item} />;
+	if (item.kind === "interest") return <Interest item={item} />;
+	return <Money item={item} />;
+}
+
+// Lower is better here, so a drop is green.
+function Interest({ item }: { item: InterestItem }) {
+	const better = (n: number) => directionClass[directionOf(-n)];
+	return (
+		<SummaryCard label={item.label} updatedAt={item.updated_at}>
+			<Headline>{dollars(item.value)}</Headline>
+			<Stats>
+				<Stat term={monthLabel(item.month)}>{dollars(item.per_day)}/day</Stat>
+				{item.change !== null && item.previous_month && (
+					<Stat term={`vs ${monthLabel(item.previous_month)}`} className={better(item.change)}>
+						{dollars(item.change, true)}
+					</Stat>
+				)}
+				{item.so_far && <Stat term={`${monthLabel(item.so_far.month)} so far`}>{dollars(item.so_far.value)}</Stat>}
+				{item.loans_estimated !== null && <Stat term="loans (est.)">{dollars(item.loans_estimated)}/mo</Stat>}
+			</Stats>
+			{item.history && <TrendLine points={item.history} goodWhen="down" format={(v) => dollars(v)} />}
+		</SummaryCard>
+	);
 }
 
 function Activity({ item }: { item: ActivityItem }) {
@@ -92,15 +122,24 @@ function Activity({ item }: { item: ActivityItem }) {
 	);
 }
 
-// The last year as a line. Hovering (or arrow keys once focused) snaps a hairline to the nearest
-// month and shows that month's net worth, value first. Older cached summaries may not carry
+// A year of months as a line, green when it moved the good way (goodWhen). Hovering (or arrow
+// keys once focused) snaps a hairline to the nearest month and shows its value, value first. Older cached summaries may not carry
 // history, hence the guards.
-function TrendLine({ points }: { points: { month: string; value: number }[] }) {
+function TrendLine({
+	points,
+	goodWhen = "up",
+	format = thousands,
+}: {
+	points: { month: string; value: number }[];
+	goodWhen?: "up" | "down";
+	format?: (value: number) => string;
+}) {
 	if (points.length < 2) return null;
-	const trend = directionOf(points.at(-1)!.value - points[0].value);
+	const delta = points.at(-1)!.value - points[0].value;
+	const trend = directionOf(goodWhen === "up" ? delta : -delta);
 	const config = {
 		value: {
-			label: "Net worth",
+			label: "Value",
 			color: trend === "up" ? "var(--up)" : trend === "down" ? "var(--down)" : "var(--muted-foreground)",
 		},
 	} satisfies ChartConfig;
@@ -116,7 +155,7 @@ function TrendLine({ points }: { points: { month: string; value: number }[] }) {
 						<ChartTooltipContent
 							indicator="line"
 							labelFormatter={(_, payload) => monthLabel(String(payload?.[0]?.payload?.month ?? ""))}
-							formatter={(value) => <span className="font-semibold text-foreground">{thousands(Number(value))}</span>}
+							formatter={(value) => <span className="font-semibold text-foreground">{format(Number(value))}</span>}
 						/>
 					}
 				/>
