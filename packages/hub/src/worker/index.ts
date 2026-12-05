@@ -4,9 +4,11 @@ import { apps } from "./apps.ts";
 import { bikes } from "./bikes.ts";
 import { db } from "./db.ts";
 import { interest } from "./interest.ts";
+import { metrics } from "./metrics.ts";
 import { edge } from "./edge.ts";
 import { networth } from "./networth.ts";
 import { summary } from "./summary.ts";
+import { support } from "./support.ts";
 
 const app = new Hono().basePath("/api");
 
@@ -21,8 +23,10 @@ app.get("/health", async (c) => {
 app.route("/apps", apps);
 app.route("/bikes", bikes);
 app.route("/interest", interest);
+app.route("/metrics", metrics);
 app.route("/networth", networth);
 app.route("/summary", summary);
+app.route("/support", support);
 
 app.notFound((c) => c.json({ error: "not_found" }, 404));
 

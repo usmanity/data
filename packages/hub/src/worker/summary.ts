@@ -1,21 +1,34 @@
 import { db } from "./db.ts";
 import { Hono } from "hono";
+import { hasScope } from "./auth.ts";
 import type { Summary, SummaryItem } from "../shared/summary.ts";
-import { latestBikeMileage } from "./bikes.ts";
+import { activeBikes, latestBikeMileage } from "./bikes.ts";
 import { interestByMonth } from "./interest.ts";
+import { healthSummary, publicSources } from "./metrics.ts";
+import { currentSupport, supportDaily } from "./support.ts";
 
 // GET /api/summary: values are rounded to thousands so the exact figures never leave the hub.
 // No token needed: this is exactly what data.usmanity.com shows publicly.
+//
+// The private view: a request whose Bearer token holds the `summary:extra` scope also gets the exact figures,
+// the all-time low and high, card interest, and every private reading of each device, with `extra: true` set and
+// caching forbidden. Any other request (no token, a bad or revoked one, a token without that scope such as the
+// edge Worker's) gets the public view, never an error, so nothing that works today can break.
 const toThousands = (cents: number, round: (n: number) => number) =>
 	round(cents / 100_000) * 1000 || 0; // `|| 0` turns -0 into 0
+
+// Card interest is private for now: /api/interest still serves it (with a token), but the public summary
+// leaves it out. Flip this to put the card back on data.usmanity.com.
+const SHOW_INTEREST_PUBLICLY = false;
 
 export const summary = new Hono();
 
 summary.get("/", async (c) => {
+	const extra = await hasScope(c, "summary:extra");
 	// Oldest first. One row per month, so this stays small (~12 rows a year).
 	const { results: rows } = await db().prepare(
-		"SELECT month, net_worth_cents, updated_at FROM networth_snapshots ORDER BY month",
-	).all<{ month: string; net_worth_cents: number; updated_at: number }>();
+		"SELECT month, net_worth_cents, assets_cents, liabilities_cents, updated_at FROM networth_snapshots ORDER BY month",
+	).all<{ month: string; net_worth_cents: number; assets_cents: number; liabilities_cents: number; updated_at: number }>();
 	const latest = rows.at(-1);
 	const previous = rows.at(-2);
 	const first = rows[0];
@@ -49,11 +62,27 @@ summary.get("/", async (c) => {
 			avg_change_3m: avgChange(3),
 			avg_change_6m: avgChange(6),
 			history: rows.slice(-13).map((r) => ({ month: r.month, value: toThousands(r.net_worth_cents, Math.trunc) })),
+			...(extra
+				? {
+					extra: {
+						net_worth: latest.net_worth_cents / 100,
+						assets: latest.assets_cents / 100,
+						liabilities: latest.liabilities_cents / 100,
+						low: (([r]) => ({ month: r.month, value: r.net_worth_cents / 100 }))(
+							[...rows].sort((a, b) => a.net_worth_cents - b.net_worth_cents),
+						),
+						high: (([r]) => ({ month: r.month, value: r.net_worth_cents / 100 }))(
+							[...rows].sort((a, b) => b.net_worth_cents - a.net_worth_cents),
+						),
+						months: rows.length,
+					},
+				}
+				: {}),
 		});
 	}
 
 	// Card interest by month. A month counts as complete once the calendar has moved past it.
-	const interestMonths = await interestByMonth().catch(() => []);
+	const interestMonths = SHOW_INTEREST_PUBLICLY || extra ? await interestByMonth().catch(() => []) : [];
 	const thisMonth = new Date().toISOString().slice(0, 7);
 	const complete = interestMonths.filter((m) => m.month < thisMonth && m.charged_cents > 0);
 	const lastComplete = complete.at(-1);
@@ -68,6 +97,7 @@ summary.get("/", async (c) => {
 			kind: "interest",
 			id: "interest",
 			label: "Card interest",
+			...(SHOW_INTEREST_PUBLICLY ? {} : { private: true }),
 			updated_at: Math.max(...interestMonths.map((m) => m.updated_at)),
 			month: lastComplete.month,
 			value: dollars(lastComplete.charged_cents),
@@ -85,14 +115,68 @@ summary.get("/", async (c) => {
 	// The latest odometer reading. A missing or empty bikes database just leaves the card out.
 	const bike = await latestBikeMileage().catch(() => null);
 	if (bike) {
+		// Every active bike, not just the latest one. `title`/`detail` still describe the latest, for older clients.
+		const active = await activeBikes().catch(() => []);
+		const miles = (m: number | null) => (m === null ? null : `${Math.round(m).toLocaleString("en-US")} mi`);
 		items.push({
 			kind: "activity",
 			id: "bikes",
 			label: "Bikes",
 			title: bike.bike,
-			detail: `${Math.round(bike.miles).toLocaleString("en-US")} mi`,
+			detail: miles(bike.miles)!,
 			updated_at: bike.updated_at,
+			entries: active.map((b) => ({
+				title: b.name,
+				subtitle: [b.brand, b.model].filter(Boolean).join(" ") || null,
+				kind: b.bike_type,
+				detail: miles(b.miles),
+				logged_at: b.logged_at,
+				since: b.acquire_date,
+			})),
 		});
 	}
-	return c.json({ items, generated_at: new Date().toISOString() } satisfies Summary);
+	// Systems: public metrics of each public source (temperatures, memory, disk). Sources go out under
+	// their public label, never their real name; a source with no public samples is left out.
+	const sources = await publicSources(extra).catch(() => []);
+	if (sources.length) {
+		items.push({
+			kind: "systems",
+			id: "systems",
+			label: "Systems",
+			updated_at: Math.max(...sources.flatMap((s) => s.metrics.map((m) => m.ts))),
+			machines: sources.map((s) => ({
+				id: s.public_label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+				label: s.public_label,
+				kind: s.kind,
+				seen_at: s.seen_at,
+				...(s.extra ? { extra: s.extra } : {}),
+				metrics: s.metrics.map(({ metric, label, unit, value, ts, history }) => ({ metric, label, unit, value, at: ts, history })),
+			})),
+		});
+	}
+	// How supported I feel right now (0-100), set by hand from abbey's hidden /support page.
+	const feeling = await currentSupport().catch(() => null);
+	if (feeling) {
+		items.push({ kind: "support", id: "support", label: "Support level", updated_at: feeling.updated_at, value: feeling.level,
+			history: await supportDaily(90).catch(() => []) });
+	}
+	// Health and screen time from the phone: the private view only, never the public summary.
+	const health = extra ? await healthSummary().catch(() => null) : null;
+	if (health) {
+		items.push({
+			kind: "health",
+			id: "health",
+			label: "Health",
+			private: true,
+			updated_at: health.updated_at,
+			resting_hr: health.resting_hr,
+			heart_rate: health.heart_rate,
+			steps: health.steps,
+			active_kcal: health.active_kcal,
+			sleep: health.sleep,
+			screen: health.screen,
+		});
+	}
+	if (extra) c.header("cache-control", "no-store, private");
+	return c.json({ items, generated_at: new Date().toISOString(), ...(extra ? { extra: true } : {}) } satisfies Summary);
 });

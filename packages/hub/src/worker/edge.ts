@@ -19,6 +19,28 @@ edge.get("/health", (c) => c.json({ ok: true, mode: "edge" }));
 
 for (const path of FORWARDED) {
 	edge.get(path.slice("/api".length), async (c) => {
+		// A caller carrying its own token (the private view) is sent to the hub with THAT token, never HUB_TOKEN,
+		// and the answer is never cached or shared: the hub alone decides what the token may see.
+		const own = c.req.header("authorization");
+		if (own) {
+			try {
+				const res = await fetch(hub.HUB_URL + path, {
+					headers: { authorization: own },
+					signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
+				});
+				return new Response(await res.text(), {
+					status: res.status,
+					headers: {
+						"content-type": "application/json; charset=utf-8",
+						"cache-control": "no-store, private",
+						vary: "authorization",
+					},
+				});
+			} catch (err) {
+				console.error(`hub fetch ${path} (own token) failed: ${(err as Error).message}`);
+				return c.json({ error: "hub_unavailable" }, 502);
+			}
+		}
 		const cache = await caches.open("hub");
 		const key = new Request(new URL(path, c.req.url).toString());
 		const cached = await cache.match(key);

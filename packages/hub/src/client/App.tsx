@@ -1,14 +1,17 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { Line, LineChart, XAxis, YAxis } from "recharts";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Area, AreaChart, Bar, BarChart, Cell, ReferenceLine, XAxis, YAxis } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
-import type { ActivityItem, InterestItem, MoneyItem, Summary, SummaryItem } from "../shared/summary.ts";
+import type { ActivityItem, HealthItem, InterestItem, MoneyItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
+
+// Type roles: labels and headings are Inter (the default sans); every figure, date and reading is Iosevka
+// via `font-mono`, with `tracking-wide` because Iosevka is narrow.
+const data = "font-mono tracking-wide";
 
 // -123000 → "-123K"
 function thousands(dollars: number): string {
 	const k = Math.round(dollars / 1000);
-	return `${k < 0 ? "-" : ""}${Math.abs(k).toLocaleString("en-US")}K`;
+	return `${k < 0 ? "−" : ""}${Math.abs(k).toLocaleString("en-US")}K`;
 }
 
 // -1000 → "−$1K", 2000 → "+$2K"
@@ -44,95 +47,100 @@ function dayLabel(seconds: number): string {
 	});
 }
 
+// 1794786650 → "3 min ago"
+function ago(seconds: number): string {
+	const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
+	if (s < 90) return "just now";
+	if (s < 5400) return `${Math.round(s / 60)} min ago`;
+	if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+	return `${Math.round(s / 86400)} d ago`;
+}
+
 type Direction = "up" | "down" | "flat";
 const directionOf = (n: number): Direction => (n > 0 ? "up" : n < 0 ? "down" : "flat");
-const directionClass: Record<Direction, string> = {
-	up: "text-up",
-	down: "text-down",
-	flat: "",
+const directionText: Record<Direction, string> = { up: "text-up", down: "text-down", flat: "text-muted-foreground" };
+const directionPill: Record<Direction, string> = {
+	up: "bg-up/10 text-up",
+	down: "bg-down/10 text-down",
+	flat: "bg-foreground/5 text-muted-foreground",
 };
 
-// Every card shares this frame and ends with when its data last changed in the database.
-function SummaryCard({ label, updatedAt, children }: { label: string; updatedAt?: number; children: ReactNode }) {
+// A page section: a small uppercase heading over its content.
+function Section({ title, children }: { title: string; children: ReactNode }) {
 	return (
-		<Card className="gap-3 py-5 shadow-none">
-			<CardHeader className="px-5">
-				<CardTitle className="text-xs font-normal uppercase text-muted-foreground">{label}</CardTitle>
-			</CardHeader>
-			<CardContent className="px-5">{children}</CardContent>
-			{updatedAt ? (
-				<CardFooter className="px-5 text-sm text-muted-foreground">Updated {dayLabel(updatedAt)}</CardFooter>
-			) : null}
-		</Card>
+		<section aria-label={title}>
+			<h2 className="mb-4 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-muted-foreground">{title}</h2>
+			{children}
+		</section>
 	);
 }
 
-function Headline({ children }: { children: ReactNode }) {
-	return <p className="mb-3 text-5xl leading-none font-bold">{children}</p>;
-}
-
-function Stats({ children }: { children: ReactNode }) {
-	return <dl className="mb-3 text-sm">{children}</dl>;
-}
-
-function Stat({ term, children, className }: { term: string; children: ReactNode; className?: string }) {
+// A tile in a section. Tiles share a row and wrap: `grow` sets how much of the row each prefers.
+// `updated` (unix seconds) puts "Updated <date>" on the right of the header, so it takes no row of its own; `note`
+// puts any text there instead. `dashed` marks a tile that is only in the private view.
+function Tile({
+	label,
+	grow = 1,
+	updated,
+	note,
+	dashed,
+	className,
+	children,
+}: {
+	label: string;
+	grow?: number;
+	updated?: number;
+	note?: string;
+	dashed?: boolean;
+	className?: string;
+	children: ReactNode;
+}) {
 	return (
-		<div className="flex justify-between gap-4 py-0.5">
-			<dt className="text-muted-foreground">{term}</dt>
-			<dd className={cn("text-right", className)}>{children}</dd>
-		</div>
+		<article
+			aria-label={label}
+			style={{ flex: `${grow} 1 ${grow > 1 ? "30rem" : "17rem"}` }}
+			className={cn("flex min-w-0 flex-col rounded-3xl bg-muted p-6 sm:p-7", dashed && "border border-dashed border-border", className)}
+		>
+			<div className="flex flex-wrap items-baseline justify-between gap-x-4">
+				<h3 className="text-[0.8125rem] font-medium text-muted-foreground">{label}</h3>
+				{note ? (
+					<p className={cn(data, "text-xs text-muted-foreground")}>{note}</p>
+				) : updated ? (
+					<p className={cn(data, "text-xs text-muted-foreground")}>Updated {dayLabel(updated)}</p>
+				) : null}
+			</div>
+			{children}
+		</article>
 	);
 }
 
-function Item({ item }: { item: SummaryItem }) {
-	if (item.kind === "activity") return <Activity item={item} />;
-	if (item.kind === "interest") return <Interest item={item} />;
-	return <Money item={item} />;
+function Pill({ direction, children }: { direction: Direction; children: ReactNode }) {
+	return <span className={cn(data, "rounded-full px-3 py-1.5 text-[0.8125rem]", directionPill[direction])}>{children}</span>;
 }
 
-// Lower is better here, so a drop is green.
-function Interest({ item }: { item: InterestItem }) {
-	const better = (n: number) => directionClass[directionOf(-n)];
-	return (
-		<SummaryCard label={item.label} updatedAt={item.updated_at}>
-			<Headline>{dollars(item.value)}</Headline>
-			<Stats>
-				<Stat term={monthLabel(item.month)}>{dollars(item.per_day)}/day</Stat>
-				{item.change !== null && item.previous_month && (
-					<Stat term={`vs ${monthLabel(item.previous_month)}`} className={better(item.change)}>
-						{dollars(item.change, true)}
-					</Stat>
-				)}
-				{item.so_far && <Stat term={`${monthLabel(item.so_far.month)} so far`}>{dollars(item.so_far.value)}</Stat>}
-				{item.loans_estimated !== null && <Stat term="loans (est.)">{dollars(item.loans_estimated)}/mo</Stat>}
-			</Stats>
-			{item.history && <TrendLine points={item.history} goodWhen="down" format={(v) => dollars(v)} />}
-		</SummaryCard>
-	);
-}
-
-function Activity({ item }: { item: ActivityItem }) {
-	return (
-		<SummaryCard label={item.label} updatedAt={item.updated_at}>
-			<Headline>{item.title}</Headline>
-			<Stats>
-				<Stat term="last miles">{item.detail}</Stat>
-			</Stats>
-		</SummaryCard>
-	);
-}
-
-// A year of months as a line, green when it moved the good way (goodWhen). Hovering (or arrow
-// keys once focused) snaps a hairline to the nearest month and shows its value, value first. Older cached summaries may not carry
+// A year of months as a line, green when it moved the good way (goodWhen). Hovering (or arrow keys once
+// focused) snaps a hairline to the nearest month and shows its value. Older cached summaries may not carry
 // history, hence the guards.
 function TrendLine({
 	points,
 	goodWhen = "up",
 	format = thousands,
+	className = "h-16",
+	zero = false,
+	labelOf = monthLabel,
+	domain,
 }: {
 	points: { month: string; value: number }[];
 	goodWhen?: "up" | "down";
 	format?: (value: number) => string;
+	className?: string;
+	// Include $0 in the range, draw a dashed line there, and fill between it and the line (net worth, which
+	// sits below zero: the fill hangs down from the zero line).
+	zero?: boolean;
+	// How a point's `month` key reads in the tooltip (support passes days here).
+	labelOf?: (key: string) => string;
+	// A fixed value range instead of fitting the data (support is always 0-100).
+	domain?: [number, number];
 }) {
 	if (points.length < 2) return null;
 	const delta = points.at(-1)!.value - points[0].value;
@@ -144,95 +152,728 @@ function TrendLine({
 		},
 	} satisfies ChartConfig;
 	return (
-		<ChartContainer config={config} className="mb-1 aspect-auto h-16 w-full">
-			<LineChart data={points} margin={{ top: 6, right: 6, bottom: 6, left: 6 }} accessibilityLayer>
+		<ChartContainer config={config} className={cn("block aspect-auto w-full min-w-0", className)}>
+			<AreaChart data={points} margin={{ top: zero ? 22 : 8, right: 0, bottom: 0, left: 0 }} accessibilityLayer>
 				<XAxis dataKey="month" hide />
-				<YAxis domain={["dataMin", "dataMax"]} hide />
+				<YAxis
+						domain={domain ?? (zero ? [(min: number) => Math.min(min, 0), (max: number) => Math.max(max, 0)] : ["dataMin", "dataMax"])}
+						hide
+					/>
+					{zero && (
+						<ReferenceLine
+							y={0}
+							stroke="var(--muted-foreground)"
+							strokeDasharray="4 4"
+							strokeOpacity={0.7}
+							label={{ value: "$0", position: "insideBottomRight", fill: "var(--muted-foreground)", fontSize: 11 }}
+						/>
+					)}
 				<ChartTooltip
 					cursor={{ stroke: "var(--muted-foreground)", strokeWidth: 1 }}
 					isAnimationActive={false}
 					content={
 						<ChartTooltipContent
 							indicator="line"
-							labelFormatter={(_, payload) => monthLabel(String(payload?.[0]?.payload?.month ?? ""))}
-							formatter={(value) => <span className="font-semibold text-foreground">{format(Number(value))}</span>}
+							labelFormatter={(_, payload) => labelOf(String(payload?.[0]?.payload?.month ?? ""))}
+							formatter={(value) => (
+								<span className={cn(data, "font-semibold text-foreground")}>{format(Number(value))}</span>
+							)}
 						/>
 					}
 				/>
-				<Line
+				<Area
 					type="linear"
 					dataKey="value"
 					stroke="var(--color-value)"
-					strokeWidth={2}
+					strokeWidth={2.5}
+					fill="var(--color-value)"
+					fillOpacity={0.1}
+					baseValue={zero ? 0 : "dataMin"}
 					dot={false}
 					activeDot={{ r: 4, fill: "var(--color-value)", stroke: "var(--background)", strokeWidth: 2 }}
 					isAnimationActive={false}
 				/>
-			</LineChart>
+			</AreaChart>
 		</ChartContainer>
+	);
+}
+
+function ExtraRow({ term, children }: { term: string; children: ReactNode }) {
+	return (
+		<div className="flex justify-between gap-3">
+			<dt className="text-muted-foreground">{term}</dt>
+			<dd>{children}</dd>
+		</div>
 	);
 }
 
 function Money({ item }: { item: MoneyItem }) {
 	const perMonth = (n: number | null | undefined, months: number) =>
 		n === null || n === undefined ? null : (
-			<span className={directionClass[directionOf(n)]} key={months}>
-				{signedDollars(n)}/mo <span className="text-muted-foreground">({months} mo)</span>
-			</span>
+			<Pill key={months} direction={directionOf(n)}>
+				{signedDollars(n)} · last {months} mo
+			</Pill>
 		);
-	const trend = [perMonth(item.avg_change_3m, 3), perMonth(item.avg_change_6m, 6)].filter(Boolean);
+	const averages = [perMonth(item.avg_change_3m, 3), perMonth(item.avg_change_6m, 6)].filter(Boolean);
 	return (
-		<SummaryCard label={item.label} updatedAt={item.updated_at}>
-			<Headline>{thousands(item.value)}</Headline>
-			<Stats>
+		<Tile label={item.label} grow={2} updated={item.updated_at} className="@container">
+			{/* Stacked while the tile is narrow; number and pills beside a big chart once it is wide (a container
+			    query on the tile, so it also works when another tile shares the row). */}
+			<div className="mt-4 flex flex-col gap-6 @2xl:flex-row @2xl:items-center @2xl:gap-12">
+				<div className="@2xl:w-[19rem] @2xl:shrink-0">
+					<p className={cn(data, "text-6xl leading-none font-bold sm:text-7xl")}>{thousands(item.value)}</p>
+					{/* How it changed: against last month and against the start. */}
+					<div className="mt-5 flex flex-wrap gap-2">
+						{item.change !== null && item.previous_month && (
+							<Pill direction={directionOf(item.change)}>
+								{signedDollars(item.change)} vs {monthLabel(item.previous_month)}
+							</Pill>
+						)}
+						{item.change_since_first_pct != null && item.first_month && (
+							<Pill direction={directionOf(item.change_since_first_pct)}>
+								{item.change_since_first_pct > 0 ? "+" : ""}
+								{item.change_since_first_pct}% since {monthLabel(item.first_month)}
+							</Pill>
+						)}
+					</div>
+					{/* Its own area: the average monthly change. */}
+					{averages.length > 0 && (
+						<div className="mt-4 border-t border-border pt-4">
+							<p className="mb-2 text-xs text-muted-foreground">Average change per month</p>
+							<div className="flex flex-wrap gap-2">{averages}</div>
+						</div>
+					)}
+					{item.extra && (
+						<div className="mt-4 border-t border-dashed border-border pt-4">
+							<p className="mb-2 text-xs text-muted-foreground">Private</p>
+							<dl className={cn(data, "space-y-1 text-[0.8125rem]")}>
+								<ExtraRow term="Exact">{dollars(item.extra.net_worth)}</ExtraRow>
+								<ExtraRow term="Low">
+									{dollars(Math.round(item.extra.low.value))} · {monthLabel(item.extra.low.month)}
+								</ExtraRow>
+								<ExtraRow term="High">
+									{dollars(Math.round(item.extra.high.value))} · {monthLabel(item.extra.high.month)}
+								</ExtraRow>
+							</dl>
+						</div>
+					)}
+				</div>
+				{item.history && <TrendLine points={item.history} zero className="h-44 min-w-0 @2xl:h-60 @2xl:flex-1" />}
+			</div>
+		</Tile>
+	);
+}
+
+// Lower is better here, so a drop is green.
+function Interest({ item }: { item: InterestItem }) {
+	return (
+		<Tile label={`${item.label} · ${monthLabel(item.month)}${item.private ? " · private" : ""}`} updated={item.updated_at}>
+			<p className={cn(data, "mt-4 text-6xl leading-none font-bold")}>{dollars(item.value)}</p>
+			<dl className={cn(data, "mt-4 space-y-1 text-[0.8125rem] text-muted-foreground")}>
+				<div>{dollars(item.per_day)}/day</div>
 				{item.change !== null && item.previous_month && (
-					<Stat term={`vs ${monthLabel(item.previous_month)}`} className={directionClass[directionOf(item.change)]}>
-						{signedDollars(item.change)}
-					</Stat>
+					<div>
+						<span className={directionText[directionOf(-item.change)]}>{dollars(item.change, true)}</span> vs{" "}
+						{monthLabel(item.previous_month)}
+					</div>
 				)}
-				{item.change_since_first_pct != null && item.first_month && (
-					<Stat
-						term={`since ${monthLabel(item.first_month)}`}
-						className={directionClass[directionOf(item.change_since_first_pct)]}
+				{item.so_far && (
+					<div>
+						{monthLabel(item.so_far.month)} so far {dollars(item.so_far.value)}
+					</div>
+				)}
+				{item.loans_estimated !== null && <div>loans ~{dollars(item.loans_estimated)}/mo</div>}
+			</dl>
+			{item.history && <TrendLine points={item.history} goodWhen="down" format={(v) => dollars(v)} className="mt-6 h-20" />}
+		</Tile>
+	);
+}
+
+// One tile per active bike: type on top, name, make and model, then the odometer.
+function Activity({ item }: { item: ActivityItem }) {
+	const entries = item.entries?.length
+		? item.entries
+		: [{ title: item.title, subtitle: null, kind: item.label, detail: item.detail, logged_at: item.updated_at, since: null }];
+	return (
+		<>
+			{entries.map((e) => (
+				<Tile key={e.title} label={e.kind ? e.kind.charAt(0).toUpperCase() + e.kind.slice(1) : item.label}>
+					<p className="mt-5 text-3xl leading-tight font-bold tracking-tight">{e.title}</p>
+					{e.subtitle && <p className="mt-1 text-sm text-muted-foreground">{e.subtitle}</p>}
+					{e.detail && <p className={cn(data, "mt-6 text-4xl leading-none font-medium")}>{e.detail}</p>}
+					<div className={cn(data, "mt-4 flex flex-wrap justify-between gap-x-4 text-xs text-muted-foreground")}>
+						{e.logged_at && <p>Logged {dayLabel(e.logged_at)}</p>}
+						{e.since && <p>Since {monthLabel(new Date(e.since * 1000).toISOString().slice(0, 7))}</p>}
+					</div>
+				</Tile>
+			))}
+		</>
+	);
+}
+
+// Percent and temperature readings get a thin bar on a 0-100 scale; speeds and latencies have no natural
+// scale, so they stay plain numbers.
+const hasBar = (unit: string | null) => unit === "%" || unit === "°C";
+
+// 41.04 → "41", 1.1 → "1.1": whole numbers from 10 up, one decimal below.
+const rounded = (value: number) => (value < 10 ? String(Math.round(value * 10) / 10) : String(Math.round(value)));
+
+// Uptime counts up on the page, once a second. The hub only reports every 5 minutes, so the page counts forward
+// from the reading's own timestamp. If the reading is older than FRESH_SECONDS (the device went quiet), it stops
+// and shows the last known value instead of counting for a machine that may be down.
+const FRESH_SECONDS = 20 * 60;
+
+function duration(total: number): string {
+	const d = Math.floor(total / 86400);
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${d > 0 ? `${d}d ` : ""}${pad(Math.floor((total % 86400) / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(Math.floor(total % 60))}`;
+}
+
+function LiveUptime({ value, at }: { value: number; at: number }) {
+	const [now, setNow] = useState(() => Date.now() / 1000);
+	const live = now - at < FRESH_SECONDS;
+	useEffect(() => {
+		if (!live) return;
+		const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
+		return () => clearInterval(timer);
+	}, [live]);
+	// role="timer" is not announced as it changes, so a screen reader isn't read the seconds.
+	return <span role="timer">{duration(live ? value + Math.max(0, now - at) : value)}</span>;
+}
+
+// Systems: one hairline row per device, under a generic name. Readings sit across the middle and the
+// newest one's age on the right. No status colours or alerts.
+function Systems({ item }: { item: SystemsItem }) {
+	return (
+		<Section title={item.label}>
+			<div className="border-t border-border">
+				{[...item.machines].sort((a, b) => (b.seen_at ?? 0) - (a.seen_at ?? 0)).map((m) => (
+					<div
+						key={m.id}
+						className="grid items-center gap-x-6 gap-y-4 border-b border-border py-6 md:grid-cols-[11rem_minmax(0,1fr)_9rem]"
 					>
-						{item.change_since_first_pct > 0 ? "+" : ""}
-						{item.change_since_first_pct}%
-					</Stat>
+						<h3 className="text-[0.9375rem] font-semibold">{m.label}</h3>
+						<dl className="grid grid-cols-[repeat(auto-fit,minmax(7.5rem,1fr))] gap-x-6 gap-y-4">
+							{m.metrics.map((x) => (
+								<div key={x.metric}>
+									<dt className="text-xs text-muted-foreground">{x.label}</dt>
+									<dd className={cn(data, "mt-0.5 text-xl font-bold")}>
+										{x.metric === "uptime_s" ? (
+											<LiveUptime value={x.value} at={x.at ?? 0} />
+										) : (
+											<>
+												{rounded(x.value)}
+												{x.unit &&
+													(hasBar(x.unit) ? (
+														x.unit
+													) : (
+														<span className="ml-1 text-xs font-normal text-muted-foreground">{x.unit}</span>
+													))}
+											</>
+										)}
+									</dd>
+									{hasBar(x.unit) && (
+										<div className="mt-2 h-[3px] rounded-full bg-border" aria-hidden>
+											<div
+												className="h-full rounded-full bg-foreground/70"
+												style={{ width: `${Math.min(100, Math.max(1, x.value))}%` }}
+											/>
+										</div>
+									)}
+								</div>
+							))}
+						</dl>
+						{m.seen_at ? (
+							<p className={cn(data, "text-xs text-muted-foreground md:text-right")}>{ago(m.seen_at)}</p>
+						) : null}
+						{m.extra && (
+							<details className="md:col-span-3">
+								<summary className="cursor-pointer text-xs text-muted-foreground">
+									Private: {m.extra.name} · {m.extra.readings.length} more readings
+								</summary>
+								<dl
+									className={cn(
+										data,
+										"mt-3 grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-x-8 text-xs",
+									)}
+								>
+									{m.extra.readings.map((r) => (
+										<div key={r.metric} className="flex justify-between gap-3 border-b border-dashed border-border py-1">
+											<dt className="truncate text-muted-foreground">{r.label}</dt>
+											<dd className="shrink-0">
+												{r.unit === "s" ? duration(r.value) : rounded(r.value)}
+												{r.unit && r.unit !== "s" && <span className="ml-1 text-muted-foreground">{r.unit}</span>}
+											</dd>
+										</div>
+									))}
+								</dl>
+							</details>
+						)}
+					</div>
+				))}
+			</div>
+		</Section>
+	);
+}
+
+// Support: a Tremor-style category bar, five segments from red (0, stressed, alone) to green (100, happy,
+// content, healthy) with a marker at the current level. Small on purpose.
+const SUPPORT_SEGMENTS = [
+	"var(--down)",
+	"color-mix(in oklab, var(--down) 45%, #e0a526)",
+	"#e0a526",
+	"color-mix(in oklab, var(--up) 45%, #e0a526)",
+	"var(--up)",
+];
+
+function Support({ item }: { item: SupportItem }) {
+	const value = Math.min(100, Math.max(0, item.value));
+	return (
+		<Section title={item.label}>
+			<div className="max-w-md">
+				<div className="flex items-baseline justify-between">
+					<p className={cn(data, "text-2xl leading-none font-bold")}>
+						{value}
+						<span className="ml-1 text-xs font-normal text-muted-foreground">/ 100</span>
+					</p>
+					<p className={cn(data, "text-xs text-muted-foreground")}>Updated {ago(item.updated_at)}</p>
+				</div>
+				<div
+					role="meter"
+					aria-label="How supported I feel right now"
+					aria-valuemin={0}
+					aria-valuemax={100}
+					aria-valuenow={value}
+					className="relative mt-3"
+				>
+					<div className="flex gap-1">
+						{SUPPORT_SEGMENTS.map((color) => (
+							<div key={color} className="h-2 flex-1 rounded-full" style={{ background: color }} />
+						))}
+					</div>
+					{/* The marker: a ring that sits on the bar, kept inside the ends so it never overhangs. */}
+					<div
+						className="absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-foreground bg-background shadow"
+						style={{ left: `calc(0.5rem + (100% - 1rem) * ${value / 100})` }}
+					/>
+				</div>
+				{item.history && item.history.length > 1 && (
+					<TrendLine
+						points={item.history.map((h) => ({ month: h.day, value: h.value }))}
+						labelOf={(day) => dayLabel(Date.parse(`${day}T12:00:00Z`) / 1000)}
+						domain={[0, 100]}
+						className="mt-5 h-20"
+					/>
 				)}
-				{trend.length > 0 && (
-					<Stat term="trend">{trend.reduce<ReactNode[]>((acc, el, i) => (i ? [...acc, " · ", el] : [el]), [])}</Stat>
-				)}
-			</Stats>
-			{item.history && <TrendLine points={item.history} />}
-		</SummaryCard>
+			</div>
+		</Section>
+	);
+}
+
+// ---- Health and screen time (private view only) -------------------------------------------------------------
+// The hub sends hourly points; they are summed here into the viewer's own local days.
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const dayKeyOf = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const localKey = (ts: number) => dayKeyOf(new Date(ts * 1000));
+// The last n local days as "YYYY-MM-DD", oldest first, today last.
+const lastDays = (n: number) =>
+	Array.from({ length: n }, (_, i) => {
+		const d = new Date();
+		d.setDate(d.getDate() - (n - 1 - i));
+		return dayKeyOf(d);
+	});
+// 3725 → "1h 02m"; 540 → "9m"
+const hm = (seconds: number) => {
+	const m = Math.round(seconds / 60);
+	return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${pad2(m % 60)}m`;
+};
+const dayKeyLabel = (key: string) =>
+	new Date(`${key}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+// A heart that beats at the reported rate: one beat every 60/bpm seconds (kept to a sane 30-200 bpm so a bad
+// reading can't make it strobe). Still when the viewer has asked their device for reduced motion (index.css).
+function Heart({ bpm }: { bpm: number }) {
+	const rate = Math.min(200, Math.max(30, bpm));
+	return (
+		<svg
+			viewBox="0 0 24 24"
+			className="heartbeat size-16 shrink-0 text-down"
+			style={{ animationDuration: `${60 / rate}s` }}
+			aria-hidden
+		>
+			<path
+				fill="currentColor"
+				d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+			/>
+		</svg>
+	);
+}
+
+function HeartRate({ resting, latest }: { resting: HealthItem["resting_hr"]; latest: HealthItem["heart_rate"] }) {
+	const hr = resting ?? latest;
+	if (!hr) return null;
+	return (
+		<Tile label={resting ? "Resting heart rate" : "Heart rate"} note={ago(hr.at)} dashed>
+			<div className="my-auto flex flex-col gap-5 py-4">
+				<div className="flex items-center gap-5">
+					<Heart bpm={hr.bpm} />
+					<p className={cn(data, "text-6xl leading-none font-bold")}>
+						{Math.round(hr.bpm)}
+						<span className="ml-2 text-sm font-normal text-muted-foreground">bpm</span>
+					</p>
+				</div>
+				<p className="text-xs text-muted-foreground">
+					{resting
+						? "The latest resting reading. The heart beats at this rate."
+						: "Average over the latest hour, and the heart beats at this rate. A resting rate replaces it once the phone sends one."}
+				</p>
+			</div>
+		</Tile>
+	);
+}
+
+// Daily bars; the last (today) is solid, the rest muted. Hover for the day's value.
+function DayBars({ points, format, className = "h-32" }: {
+	points: { day: string; value: number }[];
+	format: (value: number) => string;
+	className?: string;
+}) {
+	const config = { value: { label: "Value", color: "var(--muted-foreground)" } } satisfies ChartConfig;
+	return (
+		<ChartContainer config={config} className={cn("block aspect-auto w-full min-w-0", className)}>
+			<BarChart data={points} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} accessibilityLayer>
+				<XAxis dataKey="day" hide />
+				<YAxis hide domain={[0, "dataMax"]} />
+				<ChartTooltip
+					cursor={{ fill: "var(--foreground)", fillOpacity: 0.06 }}
+					isAnimationActive={false}
+					content={
+						<ChartTooltipContent
+							hideIndicator
+							labelFormatter={(_, payload) => dayKeyLabel(String(payload?.[0]?.payload?.day ?? ""))}
+							formatter={(value) => <span className={cn(data, "font-semibold text-foreground")}>{format(Number(value))}</span>}
+						/>
+					}
+				/>
+				<Bar dataKey="value" radius={[3, 3, 0, 0]} isAnimationActive={false}>
+					{points.map((p, i) => (
+						<Cell key={p.day} fill="var(--foreground)" fillOpacity={i === points.length - 1 ? 0.9 : 0.3} />
+					))}
+				</Bar>
+			</BarChart>
+		</ChartContainer>
+	);
+}
+
+// Adds hourly points into the viewer's local days. (Sleep is keyed by the day the night ended.)
+function sumPerDay(points: { ts: number; value: number }[]) {
+	const perDay = new Map<string, number>();
+	for (const p of points) perDay.set(localKey(p.ts), (perDay.get(localKey(p.ts)) ?? 0) + p.value);
+	return perDay;
+}
+const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
+
+function Steps({ steps, kcal }: { steps: NonNullable<HealthItem["steps"]>; kcal: HealthItem["active_kcal"] }) {
+	const today = lastDays(1)[0];
+	const perDay = sumPerDay(steps);
+	const days = lastDays(14).map((day) => ({ day, value: perDay.get(day) ?? 0 }));
+	const average = mean(days.filter((d) => d.day !== today && d.value > 0).map((d) => d.value));
+	const kcalToday = kcal ? (sumPerDay(kcal).get(today) ?? 0) : 0;
+	const whole = (n: number) => Math.round(n).toLocaleString("en-US");
+	return (
+		<Tile label="Steps" note={ago(steps.at(-1)!.ts)} dashed>
+			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>{whole(perDay.get(today) ?? 0)}</p>
+			<p className="mt-2 text-xs text-muted-foreground">
+				today so far{kcalToday > 0 && <> · <span className={data}>{whole(kcalToday)}</span> kcal active</>}
+			</p>
+			<p className="mt-6 text-xs text-muted-foreground">
+				Daily, last 14 days{average !== null && <> · average <span className={data}>{whole(average)}</span></>}
+			</p>
+			<DayBars points={days} format={whole} className="mt-3 h-28" />
+		</Tile>
+	);
+}
+
+function Sleep({ sleep }: { sleep: NonNullable<HealthItem["sleep"]> }) {
+	const perNight = sumPerDay(sleep);
+	const nights = lastDays(14).map((day) => ({ day, value: perNight.get(day) ?? 0 }));
+	const last = [...nights].reverse().find((n) => n.value > 0);
+	const average = mean(nights.slice(-7).filter((n) => n.value > 0).map((n) => n.value));
+	const [today, yesterday] = [lastDays(1)[0], lastDays(2)[0]];
+	return (
+		<Tile label="Sleep" note={ago(sleep.at(-1)!.ts)} dashed>
+			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>{last ? hm(last.value) : "—"}</p>
+			<p className="mt-2 text-xs text-muted-foreground">
+				{last ? (last.day === today || last.day === yesterday ? "last night" : dayKeyLabel(last.day)) : "no recent night"}
+			</p>
+			<p className="mt-6 text-xs text-muted-foreground">
+				Asleep per night, last 14 days{average !== null && <> · 7-night average <span className={data}>{hm(average)}</span></>}
+			</p>
+			<DayBars points={nights} format={hm} className="mt-3 h-28" />
+		</Tile>
+	);
+}
+
+function ScreenTime({ screen }: { screen: NonNullable<HealthItem["screen"]> }) {
+	const [range, setRange] = useState<7 | 30>(7);
+	const today = lastDays(1)[0];
+
+	const perDay = new Map<string, number>();
+	for (const p of screen.total) perDay.set(localKey(p.ts), (perDay.get(localKey(p.ts)) ?? 0) + p.value);
+	const days = lastDays(range).map((day) => ({ day, value: perDay.get(day) ?? 0 }));
+	const finished = days.filter((d) => d.day !== today && d.value > 0);
+	const average = finished.length ? finished.reduce((sum, d) => sum + d.value, 0) / finished.length : null;
+
+	// Today's top 3 apps, from the per-app hourly points.
+	const apps = screen.apps
+		.map((a) => ({ name: a.name, value: a.points.filter((p) => localKey(p.ts) === today).reduce((sum, p) => sum + p.value, 0) }))
+		.filter((a) => a.value > 0)
+		.sort((a, b) => b.value - a.value)
+		.slice(0, 3);
+	const newest = Math.max(screen.total.at(-1)?.ts ?? 0, ...screen.apps.map((a) => a.points.at(-1)?.ts ?? 0));
+
+	return (
+		<Tile label="Screen time" grow={2} note={newest ? ago(newest) : undefined} dashed className="@container">
+			<div className="mt-4 flex flex-col gap-8 @2xl:flex-row @2xl:gap-12">
+				<div className="@2xl:w-[19rem] @2xl:shrink-0">
+					<p className={cn(data, "text-5xl leading-none font-bold")}>{hm(perDay.get(today) ?? 0)}</p>
+					<p className="mt-2 text-xs text-muted-foreground">today so far</p>
+					{apps.length > 0 && (
+						<ol className="mt-6 space-y-3" aria-label="Top apps today">
+							{apps.map((a) => (
+								<li key={a.name}>
+									<div className="flex items-baseline justify-between gap-3 text-sm">
+										<span className="truncate font-medium">{a.name}</span>
+										<span className={cn(data, "shrink-0 text-xs text-muted-foreground")}>{hm(a.value)}</span>
+									</div>
+									<div className="mt-1.5 h-[3px] rounded-full bg-border" aria-hidden>
+										<div className="h-full rounded-full bg-foreground/70" style={{ width: `${(a.value / apps[0].value) * 100}%` }} />
+									</div>
+								</li>
+							))}
+						</ol>
+					)}
+				</div>
+				<div className="min-w-0 flex-1">
+					<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+						<p className="text-xs text-muted-foreground">
+							Daily, last {range} days
+							{average !== null && (
+								<>
+									{" · average "}
+									<span className={data}>{hm(average)}</span>
+								</>
+							)}
+						</p>
+						<div role="group" aria-label="Trend range" className="flex gap-1">
+							{([7, 30] as const).map((n) => (
+								<button
+									key={n}
+									type="button"
+									aria-pressed={range === n}
+									onClick={() => setRange(n)}
+									className={cn(
+										"rounded-full px-3 py-1 text-xs",
+										range === n ? "bg-foreground font-medium text-background" : "bg-background text-muted-foreground",
+									)}
+								>
+									{n} days
+								</button>
+							))}
+						</div>
+					</div>
+					<DayBars points={days} format={hm} className="mt-4 h-36" />
+				</div>
+			</div>
+		</Tile>
+	);
+}
+
+function Health({ item }: { item: HealthItem }) {
+	return (
+		<Section title={`${item.label} · private`}>
+			<div className="flex flex-wrap gap-4">
+				<HeartRate resting={item.resting_hr} latest={item.heart_rate} />
+				{item.steps && <Steps steps={item.steps} kcal={item.active_kcal} />}
+				{item.sleep && <Sleep sleep={item.sleep} />}
+				{item.screen && <ScreenTime screen={item.screen} />}
+			</div>
+		</Section>
+	);
+}
+
+// The private view. `?extra` on the page only ASKS for it: the data comes back only if the token the browser
+// sends holds the summary:extra scope, so adding the flag by hand to the public site shows nothing extra. The
+// token is kept in this browser (localStorage) so it is typed once per device.
+const TOKEN_KEY = "data-extra-token";
+const store = {
+	get: () => {
+		try {
+			return localStorage.getItem(TOKEN_KEY);
+		} catch {
+			return null;
+		}
+	},
+	set: (token: string | null) => {
+		try {
+			if (token) localStorage.setItem(TOKEN_KEY, token);
+			else localStorage.removeItem(TOKEN_KEY);
+		} catch {
+			/* private browsing: the token just isn't remembered */
+		}
+	},
+};
+
+function UnlockBar({ unlocked, rejected, onUnlock, onLock }: {
+	unlocked: boolean;
+	rejected: boolean;
+	onUnlock: (token: string) => void;
+	onLock: () => void;
+}) {
+	const [value, setValue] = useState("");
+	const publicUrl = `${location.pathname}${location.hash}`;
+	if (unlocked) {
+		return (
+			<div className="mb-8 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
+				<span className="font-medium text-foreground">Private view</span>
+				<span>Dashed areas are not public.</span>
+				<button type="button" className="underline underline-offset-2" onClick={onLock}>
+					Lock
+				</button>
+				<a className="underline underline-offset-2" href={publicUrl}>
+					Public view
+				</a>
+			</div>
+		);
+	}
+	return (
+		<form
+			className="mb-8 flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-3 text-xs"
+			onSubmit={(e) => {
+				e.preventDefault();
+				if (value.trim()) onUnlock(value.trim());
+			}}
+		>
+			<label htmlFor="extra-token" className="text-muted-foreground">
+				Private view
+			</label>
+			<input
+				id="extra-token"
+				type="password"
+				autoComplete="off"
+				placeholder="access token"
+				value={value}
+				onChange={(e) => setValue(e.target.value)}
+				className={cn(data, "min-w-0 flex-1 basis-48 rounded-lg border border-border bg-background px-3 py-1.5 text-foreground")}
+			/>
+			<button type="submit" className="rounded-lg bg-foreground px-3 py-1.5 font-medium text-background">
+				Unlock
+			</button>
+			{rejected && <span role="alert" className="w-full text-down">That token didn't unlock the private view.</span>}
+			<a className="text-muted-foreground underline underline-offset-2" href={publicUrl}>
+				Public view
+			</a>
+		</form>
 	);
 }
 
 export function App() {
+	const wantsExtra = new URLSearchParams(location.search).has("extra");
 	const [summary, setSummary] = useState<Summary | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [rejected, setRejected] = useState(false);
 
-	useEffect(() => {
-		fetch("/api/summary")
+	// Without ?extra the page never sends a token, so the public view is what it always was.
+	const load = (token: string | null) => {
+		fetch("/api/summary", { headers: wantsExtra && token ? { authorization: `Bearer ${token}` } : {} })
 			.then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-			.then((body: Summary) => setSummary(body))
+			.then((body: Summary) => {
+				setSummary(body);
+				setError(null);
+				if (wantsExtra && token) {
+					// A token that doesn't unlock anything is forgotten, so it isn't resent on every load.
+					setRejected(!body.extra);
+					if (!body.extra) store.set(null);
+				}
+			})
 			.catch((err: Error) => setError(err.message));
-	}, []);
+	};
+	useEffect(() => load(store.get()), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+	const items = summary?.items ?? [];
+	const finances = items.filter((i) => i.kind === "money" || i.kind === "interest");
+	const life = items.filter((i) => i.kind === "activity");
+	const systems = items.find((i): i is SystemsItem => i.kind === "systems");
+	const health = items.find((i): i is HealthItem => i.kind === "health");
+	const support = items.find((i): i is SupportItem => i.kind === "support");
+
+	// The page follows the data: the section holding the most recently updated stat comes first, so the order
+	// changes as things update. (Within a section: devices and bikes are newest-first too.)
+	const newest = (list: { updated_at: number }[]) => Math.max(0, ...list.map((i) => i.updated_at));
+	const sections = [
+		finances.length > 0 && {
+			key: "finances",
+			updated: newest(finances),
+			node: (
+				<Section title="Finances">
+					<div className="flex flex-wrap gap-4">
+						{[...finances]
+							.sort((a, b) => b.updated_at - a.updated_at)
+							.map((item) =>
+								item.kind === "money" ? (
+									<Money key={item.id} item={item} />
+								) : item.kind === "interest" ? (
+									<Interest key={item.id} item={item} />
+								) : null,
+							)}
+					</div>
+				</Section>
+			),
+		},
+		life.length > 0 && {
+			key: "bikes",
+			updated: newest(life),
+			node: (
+				<Section title="Bikes">
+					<div className="flex flex-wrap gap-4">
+						{life.map((item) => (item.kind === "activity" ? <Activity key={item.id} item={item} /> : null))}
+					</div>
+				</Section>
+			),
+		},
+		health && { key: "health", updated: health.updated_at, node: <Health item={health} /> },
+		support && { key: "support", updated: newest([support]), node: <Support item={support} /> },
+		systems && { key: "systems", updated: newest([systems]), node: <Systems item={systems} /> },
+	]
+		.filter((x) => x !== false && x !== undefined)
+		.sort((a, b) => b.updated - a.updated);
 
 	const note = "text-sm text-muted-foreground";
 	return (
-		<main className="mx-auto max-w-[52rem] px-5 py-12">
-			<h1 className="mb-10 text-base font-normal text-muted-foreground">data.usmanity.com</h1>
+		<main className="mx-auto max-w-[70rem] px-6 py-12">
+			<h1 className="mb-12 text-sm text-muted-foreground">data.usmanity.com</h1>
+			{wantsExtra && (
+				<UnlockBar
+					unlocked={summary?.extra === true}
+					rejected={rejected}
+					onUnlock={(token) => {
+						store.set(token);
+						load(token);
+					}}
+					onLock={() => {
+						store.set(null);
+						location.href = `${location.pathname}${location.search}${location.hash}`;
+					}}
+				/>
+			)}
 			{error && <p className={note}>Couldn't load the data ({error}).</p>}
 			{!error && !summary && <p className={note}>Loading…</p>}
-			{summary && summary.items.length === 0 && <p className={note}>Nothing here yet.</p>}
-			{summary && summary.items.length > 0 && (
-				<section className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-5">
-					{summary.items.map((item) => (
-						<Item key={item.id} item={item} />
-					))}
-				</section>
-			)}
+			{summary && items.length === 0 && <p className={note}>Nothing here yet.</p>}
+			<div className="space-y-14">
+				{sections.map((section) => (
+					<div key={section.key}>{section.node}</div>
+				))}
+			</div>
 		</main>
 	);
 }

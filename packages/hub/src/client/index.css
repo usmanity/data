@@ -40,8 +40,9 @@
 }
 
 @theme inline {
-	/* Iosevka is narrow by design; tracking-wide on body opens it up. */
-	--font-sans: "Iosevka", ui-monospace, SFMono-Regular, Menlo, monospace;
+	/* Labels and headings are Inter; figures, dates and readings are Iosevka (App.tsx: `font-mono tracking-wide`,
+	   since Iosevka is narrow by design). */
+	--font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 	--font-mono: "Iosevka", ui-monospace, SFMono-Regular, Menlo, monospace;
 	--radius-sm: calc(var(--radius) - 4px);
 	--radius-md: calc(var(--radius) - 2px);
@@ -67,6 +68,22 @@
 		@apply border-border;
 	}
 	body {
-		@apply bg-background text-foreground font-sans tracking-wide;
+		@apply bg-background text-foreground font-sans;
 	}
+}
+
+/* A resting heart rate that beats at the reported rate: a lub-dub, with the period set inline (60 / bpm seconds). */
+@keyframes heartbeat {
+	0% { transform: scale(1); }
+	14% { transform: scale(1.18); }
+	28% { transform: scale(1); }
+	42% { transform: scale(1.1); }
+	70%, 100% { transform: scale(1); }
+}
+.heartbeat {
+	animation: heartbeat 1s ease-in-out infinite;
+	transform-origin: center;
+}
+@media (prefers-reduced-motion: reduce) {
+	.heartbeat { animation: none; }
 }

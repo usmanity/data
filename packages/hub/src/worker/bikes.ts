@@ -84,3 +84,26 @@ export async function latestBikeMileage(): Promise<BikeMileage | null> {
 		FROM mileage_updates m JOIN bikes b ON b.id = m.bike_id
 		ORDER BY m.created_at DESC, m.id DESC LIMIT 1`).first<BikeMileage>();
 }
+
+export type ActiveBike = {
+	id: number;
+	name: string;
+	brand: string | null;
+	model: string | null;
+	bike_type: string | null;
+	acquire_date: number | null;
+	miles: number | null;
+	logged_at: number | null;
+};
+
+// Every bike whose status is "active" (retired or sold ones are left out), most recently logged first, each
+// with its latest odometer reading. Prices and part costs are deliberately not selected.
+export async function activeBikes(): Promise<ActiveBike[]> {
+	const { results } = await bikesDb().prepare(`
+		SELECT b.id, b.name, b.brand, b.model, b.bike_type, b.acquire_date,
+			(SELECT mileage FROM mileage_updates m WHERE m.bike_id = b.id ORDER BY created_at DESC, id DESC LIMIT 1) AS miles,
+			(SELECT created_at FROM mileage_updates m WHERE m.bike_id = b.id ORDER BY created_at DESC, id DESC LIMIT 1) AS logged_at
+		FROM bikes b WHERE b.status = 'active'
+		ORDER BY logged_at DESC, b.id`).all<ActiveBike>();
+	return results;
+}

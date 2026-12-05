@@ -3,6 +3,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+# The smoke test creates test tokens and test samples, so it must NEVER touch the self-hosted hub's real database.
+# HUB_STATE_DIR points the app at that database (see vite.config.ts); drop it so everything stays in .cloudflare/state.
+unset HUB_STATE_DIR
 PORT=8796
 BASE="http://localhost:$PORT"
 LOG="$(mktemp)"
@@ -21,7 +24,20 @@ SMOKE_TOKEN="smoke-$RANDOM-$RANDOM"
 	import { runSql } from "./scripts/d1.mjs";
 	const hash = createHash("sha256").update(process.env.SMOKE_TOKEN).digest("hex");
 	runSql("DELETE FROM api_tokens WHERE name = ?", ["smoke"]);
-	runSql("INSERT INTO api_tokens (name, token_hash, scopes) VALUES (?, ?, ?)", ["smoke", hash, "finances:read"]);
+	runSql("INSERT INTO api_tokens (name, token_hash, scopes) VALUES (?, ?, ?)", ["smoke", hash, "finances:read metrics:read metrics:write:abbey metrics:admin"]);
+	const hash2 = createHash("sha256").update(process.env.SMOKE_TOKEN + "-mac").digest("hex");
+	runSql("DELETE FROM api_tokens WHERE name = ?", ["smoke-mac"]);
+	runSql("INSERT INTO api_tokens (name, token_hash, scopes) VALUES (?, ?, ?)", ["smoke-mac", hash2, "metrics:write:macbook"]);
+	const hash3 = createHash("sha256").update(process.env.SMOKE_TOKEN + "-extra").digest("hex");
+	runSql("DELETE FROM api_tokens WHERE name = ?", ["smoke-extra"]);
+	runSql("INSERT INTO api_tokens (name, token_hash, scopes) VALUES (?, ?, ?)", ["smoke-extra", hash3, "summary:extra"]);
+	runSql("DELETE FROM metric_samples WHERE metric LIKE ?", ["smoke.%"]);
+	runSql("DELETE FROM metric_catalog WHERE metric LIKE ?", ["smoke.%"]);
+	runSql("DELETE FROM metric_hourly WHERE metric LIKE ?", ["smoke.%"]);
+	runSql("DELETE FROM metric_samples WHERE source = ?", ["iphone"]);
+	// The private view includes card interest, which needs a complete past month to show: give the throwaway database one.
+	runSql("DELETE FROM interest_monthly WHERE source = ?", ["smoke"]);
+	runSql("INSERT INTO interest_monthly (month, account, kind, amount_cents, source) VALUES (?, ?, ?, ?, ?)", ["2025-01", "Test Card", "charged", 12345, "smoke"]);
 ')
 
 # Job control gives the dev server its own process group, so cleanup stops
@@ -66,6 +82,68 @@ check /api/networth 401 'unauthorized' -H 'authorization: Bearer wrong'
 check /api/networth 200 '"currency":"USD"' "${AUTH[@]}"
 check '/api/networth?from=2021-13' 400 'bad_from' "${AUTH[@]}"
 check /api/networth/2026-01 403 'forbidden' -X PUT "${AUTH[@]}" -d '{}'
+
+# Metrics: per-source write scope, idempotent retries, private-by-default catalog, series, compaction.
+MAC=(-H "authorization: Bearer $SMOKE_TOKEN-mac")
+NOW=$(date +%s)
+# Start of an hour, so the two samples 5 minutes apart always land in the same hour whatever time the test runs.
+OLD=$(( (NOW - 9 * 24 * 3600) / 3600 * 3600 ))
+SAMPLE="{\"samples\":[{\"metric\":\"smoke.temp\",\"value\":41.5,\"unit\":\"C\",\"ts\":$NOW}]}"
+check /api/metrics/abbey/samples 401 'unauthorized' -X POST -d "$SAMPLE"
+check /api/metrics/nope/samples 404 'not_found' -X POST "${AUTH[@]}" -d "$SAMPLE"
+check /api/metrics/abbey/samples 403 'forbidden' -X POST "${MAC[@]}" -d "$SAMPLE"
+check /api/metrics/macbook/samples 200 '"accepted":1' -X POST "${MAC[@]}" -d "$SAMPLE"
+check /api/metrics/abbey/samples 200 '"accepted":1' -X POST "${AUTH[@]}" -d "$SAMPLE"
+check /api/metrics/abbey/samples 200 '"accepted":1' -X POST "${AUTH[@]}" -d "$SAMPLE"
+check /api/metrics/abbey/samples 400 'bad_sample' -X POST "${AUTH[@]}" -d '{"samples":[{"metric":"Bad Name","value":1}]}'
+check /api/metrics/abbey/samples 400 'bad_sample' -X POST "${AUTH[@]}" -d '{"samples":[{"metric":"smoke.x","value":"nan"}]}'
+check /api/metrics/abbey/samples 400 'bad_sample' -X POST "${AUTH[@]}" -d '{"samples":[{"metric":"smoke.x","value":1,"ts":1}]}'
+check /api/metrics/abbey 200 '"metric":"smoke.temp","label":"smoke.temp","value":41.5,"unit":"C","ts":'"$NOW"',"public":0' "${AUTH[@]}"
+check "/api/metrics/abbey/series?metric=smoke.temp&from=$((NOW - 60))" 200 '"value":41.5' "${AUTH[@]}"
+check /api/metrics/abbey 401 'unauthorized'
+# A sample 9 days old is rolled into an hourly row by compaction and still readable as hourly series.
+OLDSAMPLE="{\"samples\":[{\"metric\":\"smoke.temp\",\"value\":30,\"ts\":$OLD},{\"metric\":\"smoke.temp\",\"value\":32,\"ts\":$((OLD + 300))}]}"
+check /api/metrics/abbey/samples 200 '"accepted":2' -X POST "${AUTH[@]}" -d "$OLDSAMPLE"
+check /api/metrics/compact 403 'forbidden' -X POST "${MAC[@]}"
+check /api/metrics/compact 200 '"raw_deleted":' -X POST "${AUTH[@]}"
+check "/api/metrics/abbey/series?metric=smoke.temp&from=$((OLD - 3600))&bucket=hour" 200 '"value":31' "${AUTH[@]}"
+# Public summary: a public metric shows up under the generic name; real source ids and private metrics don't.
+check /api/metrics/macbook/samples 200 '"accepted":1' -X POST "${MAC[@]}" -d "{\"samples\":[{\"metric\":\"cpu.temp_c\",\"value\":55.25,\"ts\":$NOW}]}"
+SUMMARY=$(curl -s "$BASE/api/summary")
+for want in '"kind":"systems"' '"label":"Laptop"' '"metric":"cpu.temp_c","label":"CPU temperature","unit":"°C","value":55.3'; do
+	[[ $SUMMARY == *"$want"* ]] && echo "ok   summary has $want" || { echo "FAIL summary lacks $want"; fail=1; }
+done
+for banned in macbook MacBook smoke.temp; do
+	[[ $SUMMARY != *"$banned"* ]] && echo "ok   summary hides $banned" || { echo "FAIL summary leaks $banned"; fail=1; }
+done
+
+# Health from the phone: posted like the app will (admin token here), then only the private view may show it.
+HNOW=$(date +%s)
+check /api/metrics/iphone/samples 200 '"accepted":3' -X POST "${AUTH[@]}" -d "{\"samples\":[{\"metric\":\"health.resting_hr_bpm\",\"value\":58,\"ts\":$HNOW},{\"metric\":\"screen.total_s\",\"value\":1800,\"ts\":$((HNOW / 3600 * 3600))},{\"metric\":\"screen.app.com.example.safari\",\"value\":900,\"ts\":$((HNOW / 3600 * 3600)),\"tags\":{\"name\":\"Safari\"}}]}"
+# The private view: only a token holding summary:extra gets it; everyone else gets the public view, never an error.
+EXTRA=(-H "authorization: Bearer $SMOKE_TOKEN-extra")
+PUBLIC_SUMMARY=$(curl -s "$BASE/api/summary")
+BAD_SUMMARY=$(curl -s -H 'authorization: Bearer nonsense' "$BASE/api/summary")
+READ_SUMMARY=$(curl -s "${AUTH[@]}" "$BASE/api/summary")
+EXTRA_SUMMARY=$(curl -s -D /tmp/smoke-extra-headers "${EXTRA[@]}" "$BASE/api/summary")
+for pair in "no token:$PUBLIC_SUMMARY" "bad token:$BAD_SUMMARY" "token without summary:extra:$READ_SUMMARY"; do
+	label=${pair%%:*}; body=${pair#*:}
+	if [[ $body == *'"items":'* && $body != *'"extra":true'* && $body != *'"interest"'* && $body != *'"exact'* && $body != *'"readings"'* ]]; then
+		echo "ok   summary stays public with $label"
+	else
+		echo "FAIL summary with $label shows private data or errors"; fail=1
+	fi
+done
+for want in '"extra":true' '"kind":"interest"' '"private":true' '"net_worth":' '"low":{"month"' '"high":{"month"' '"readings":['; do
+	[[ $EXTRA_SUMMARY == *"$want"* ]] && echo "ok   private view has $want" || { echo "FAIL private view lacks $want"; fail=1; }
+done
+for want in '"kind":"health"' '"resting_hr":{"bpm":58' '"name":"Safari"'; do
+	[[ $EXTRA_SUMMARY == *"$want"* ]] && echo "ok   private view has $want" || { echo "FAIL private view lacks $want"; fail=1; }
+done
+PUBLIC_AFTER=$(curl -s "$BASE/api/summary")
+[[ $PUBLIC_AFTER != *'"kind":"health"'* && $PUBLIC_AFTER != *'resting_hr'* && $PUBLIC_AFTER != *'Safari'* ]] && echo "ok   public summary has no health data" || { echo "FAIL public summary leaks health data"; fail=1; }
+grep -qi '^cache-control: no-store' /tmp/smoke-extra-headers && echo "ok   private view is no-store" || { echo "FAIL private view is cacheable"; fail=1; }
+rm -f /tmp/smoke-extra-headers
 
 if [[ $fail -ne 0 ]]; then
 	echo "--- dev server log ---"

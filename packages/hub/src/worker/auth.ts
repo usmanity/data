@@ -31,3 +31,16 @@ export function requireScope(scope: string | string[] | ((c: Context) => string 
 		await next();
 	});
 }
+
+// For routes that are public but show more to a caller holding the right token. Never an error: no header, a
+// malformed or revoked token, or a token without `scope` all just mean "no", so the caller gets the public view.
+export async function hasScope(c: Context, scope: string): Promise<boolean> {
+	const token = c.req.header("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
+	if (!token) return false;
+	const row = await db().prepare("SELECT id, scopes FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL")
+		.bind(await hashToken(token))
+		.first<{ id: number; scopes: string }>();
+	if (!row || !row.scopes.split(" ").includes(scope)) return false;
+	await db().prepare("UPDATE api_tokens SET last_used_at = unixepoch() WHERE id = ?").bind(row.id).run();
+	return true;
+}

@@ -16,22 +16,43 @@ export type MoneyItem = {
 	avg_change_3m: number | null; // average monthly change over the last 3 months, rounded to thousands
 	avg_change_6m: number | null; // same over the last 6 months
 	history: { month: string; value: number }[]; // last 13 snapshots (a year of change) for the trend line, rounded to thousands
+	// Only in the private view (a token with summary:extra): exact figures and the all-time extremes, in dollars.
+	extra?: {
+		net_worth: number;
+		assets: number;
+		liabilities: number;
+		low: { month: string; value: number };
+		high: { month: string; value: number };
+		months: number; // how many monthly snapshots the extremes are taken over
+	};
 };
 
 // The latest change to something (e.g. a bike): what it was and when.
+export type ActivityEntry = {
+	title: string; // e.g. the bike's name
+	subtitle: string | null; // e.g. "Specialized Sirrus X 2019"
+	kind: string | null; // e.g. "e-bike", "road", "motorcycle"
+	detail: string | null; // e.g. "1,234 mi", the latest odometer reading
+	logged_at: number | null; // unix seconds of that reading
+	since: number | null; // unix seconds when it was acquired
+};
+
 export type ActivityItem = {
 	kind: "activity";
 	id: string;
 	label: string;
-	title: string; // e.g. the bike's name
+	title: string; // the most recently logged entry's name; the fields below describe it
 	detail: string; // e.g. "1,234 mi"
 	updated_at: number;
+	// Everything that is active, newest first. Optional: older summaries (and cached copies) only carry the above.
+	entries?: ActivityEntry[];
 };
 
 // Interest actually charged on cards, in whole dollars (not rounded to thousands), by the month it
 // posted. "month" is the latest complete month; the month in progress is shown separately.
 export type InterestItem = {
 	kind: "interest";
+	private?: boolean; // true while card interest is not public: it is only here for the private view
 	id: string;
 	label: string;
 	updated_at: number;
@@ -45,6 +66,64 @@ export type InterestItem = {
 	history: { month: string; value: number }[]; // up to 12 complete months
 };
 
-export type SummaryItem = MoneyItem | ActivityItem | InterestItem;
+// Public metrics (temperature, memory, disk) per device, under generic names. No hostnames, no alert
+// state: a card just shows the latest values and when the device last reported.
+export type SystemsItem = {
+	kind: "systems";
+	id: string;
+	label: string;
+	updated_at: number;
+	machines: {
+		id: string; // slug of the public label, e.g. "linux-workstation"
+		label: string; // e.g. "Linux workstation"
+		kind: "computer" | "phone" | "network";
+		seen_at: number | null; // unix seconds of the device's last report
+		// Only in the private view: the device's real name and every reading that is not public.
+		extra?: {
+			name: string;
+			readings: { metric: string; label: string; unit: string | null; value: number; at: number }[];
+		};
+		metrics: {
+			metric: string; // e.g. "cpu.temp_c"
+			label: string;
+			unit: string | null;
+			value: number; // one decimal
+			at: number; // unix seconds when the reading was taken (lets the page count uptime forward)
+			history: number[]; // last 24 hours, hourly averages, oldest first
+		}[];
+	}[];
+};
 
-export type Summary = { items: SummaryItem[]; generated_at: string };
+// How supported I feel right now: 0 = stressed, lonely, unsupported; 100 = happy, content, healthy.
+export type SupportItem = {
+	kind: "support";
+	id: string;
+	label: string;
+	updated_at: number;
+	value: number; // whole number, 0-100
+	history?: { day: string; value: number }[]; // daily averages (UTC days), last 90 days, oldest first
+};
+
+// Health and screen time from the phone. Private view only (never in the public summary). Hourly points are
+// summed into the viewer's own local days by the page, because the hub doesn't know the viewer's timezone.
+export type HealthItem = {
+	kind: "health";
+	id: string;
+	label: string;
+	private: true;
+	updated_at: number;
+	resting_hr: { bpm: number; at: number } | null; // the latest resting heart rate, and when it was measured
+	heart_rate: { bpm: number; at: number } | null; // the latest hourly average heart rate (shown until resting arrives)
+	steps: { ts: number; value: number }[] | null; // per hour (ts = start of the hour), last 30 days
+	active_kcal: { ts: number; value: number }[] | null; // per hour, last 30 days
+	sleep: { ts: number; value: number }[] | null; // seconds asleep per night, ts = when the night ended, last 30 days
+	screen: {
+		total: { ts: number; value: number }[]; // seconds of screen time per hour, last 30 days
+		apps: { name: string; points: { ts: number; value: number }[] }[]; // the same per app, last 48 hours
+	} | null;
+};
+
+export type SummaryItem = MoneyItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem;
+
+// `extra: true` means the caller held a summary:extra token and this is the private view. It is never cached.
+export type Summary = { items: SummaryItem[]; generated_at: string; extra?: boolean };
