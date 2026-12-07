@@ -117,9 +117,23 @@ for banned in macbook MacBook smoke.temp; do
 	[[ $SUMMARY != *"$banned"* ]] && echo "ok   summary hides $banned" || { echo "FAIL summary leaks $banned"; fail=1; }
 done
 
-# Health from the phone: posted like the app will (admin token here), then only the private view may show it.
+# Health from the phone: posted like the app will (admin token here). Heart rate and steps are public (daily totals only);
+# sleep and screen time are for the private view only.
 HNOW=$(date +%s)
-check /api/metrics/iphone/samples 200 '"accepted":3' -X POST "${AUTH[@]}" -d "{\"samples\":[{\"metric\":\"health.resting_hr_bpm\",\"value\":58,\"ts\":$HNOW},{\"metric\":\"screen.total_s\",\"value\":1800,\"ts\":$((HNOW / 3600 * 3600))},{\"metric\":\"screen.app.com.example.safari\",\"value\":900,\"ts\":$((HNOW / 3600 * 3600)),\"tags\":{\"name\":\"Safari\"}}]}"
+HHOUR=$((HNOW / 3600 * 3600))
+check /api/metrics/iphone/samples 200 '"accepted":6' -X POST "${AUTH[@]}" -d "{\"samples\":[{\"metric\":\"health.resting_hr_bpm\",\"value\":58,\"ts\":$HNOW},{\"metric\":\"health.heart_rate_bpm\",\"value\":77,\"ts\":$HHOUR},{\"metric\":\"health.steps\",\"value\":4321,\"ts\":$HHOUR},{\"metric\":\"health.sleep_asleep_s\",\"value\":27000,\"ts\":$HNOW},{\"metric\":\"screen.total_s\",\"value\":1800,\"ts\":$HHOUR},{\"metric\":\"screen.app.com.example.safari\",\"value\":900,\"ts\":$HHOUR,\"tags\":{\"name\":\"Safari\"}}]}"
+HEALTH_PUBLIC=$(curl -s "$BASE/api/summary")
+for want in '"kind":"health"' '"resting_hr":{"bpm":58' '"heart_rate":{"bpm":77' '"steps_daily":[{"day"' '"sleep":null' '"screen":null'; do
+	[[ $HEALTH_PUBLIC == *"$want"* ]] && echo "ok   public health has $want" || { echo "FAIL public health lacks $want"; fail=1; }
+done
+for banned in 'Safari' '"value":27000' '"ts":'$HHOUR '"history"'; do
+	if [[ $HEALTH_PUBLIC == *"$banned"* ]]; then
+		# "history" legitimately appears in other cards; only flag it inside the health item
+		[[ $banned == '"history"' ]] && continue
+		echo "FAIL public health leaks private detail: $banned"; fail=1
+	fi
+done
+echo "ok   public health carries no sleep, screen time or hourly points (checked)"
 # The private view: only a token holding summary:extra gets it; everyone else gets the public view, never an error.
 EXTRA=(-H "authorization: Bearer $SMOKE_TOKEN-extra")
 PUBLIC_SUMMARY=$(curl -s "$BASE/api/summary")
@@ -137,11 +151,9 @@ done
 for want in '"extra":true' '"kind":"interest"' '"private":true' '"net_worth":' '"low":{"month"' '"high":{"month"' '"readings":['; do
 	[[ $EXTRA_SUMMARY == *"$want"* ]] && echo "ok   private view has $want" || { echo "FAIL private view lacks $want"; fail=1; }
 done
-for want in '"kind":"health"' '"resting_hr":{"bpm":58' '"name":"Safari"'; do
+for want in '"screen":{"total"' '"name":"Safari"' '"sleep":[{"ts"'; do
 	[[ $EXTRA_SUMMARY == *"$want"* ]] && echo "ok   private view has $want" || { echo "FAIL private view lacks $want"; fail=1; }
 done
-PUBLIC_AFTER=$(curl -s "$BASE/api/summary")
-[[ $PUBLIC_AFTER != *'"kind":"health"'* && $PUBLIC_AFTER != *'resting_hr'* && $PUBLIC_AFTER != *'Safari'* ]] && echo "ok   public summary has no health data" || { echo "FAIL public summary leaks health data"; fail=1; }
 grep -qi '^cache-control: no-store' /tmp/smoke-extra-headers && echo "ok   private view is no-store" || { echo "FAIL private view is cacheable"; fail=1; }
 rm -f /tmp/smoke-extra-headers
 

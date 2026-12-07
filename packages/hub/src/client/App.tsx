@@ -129,6 +129,7 @@ function TrendLine({
 	zero = false,
 	labelOf = monthLabel,
 	domain,
+	color,
 }: {
 	points: { month: string; value: number }[];
 	goodWhen?: "up" | "down";
@@ -139,6 +140,8 @@ function TrendLine({
 	zero?: boolean;
 	// How a point's `month` key reads in the tooltip (support passes days here).
 	labelOf?: (key: string) => string;
+	// A fixed colour, for a series where going up or down isn't good or bad (screen time, sleep).
+	color?: string;
 	// A fixed value range instead of fitting the data (support is always 0-100).
 	domain?: [number, number];
 }) {
@@ -148,7 +151,7 @@ function TrendLine({
 	const config = {
 		value: {
 			label: "Value",
-			color: trend === "up" ? "var(--up)" : trend === "down" ? "var(--down)" : "var(--muted-foreground)",
+			color: color ?? (trend === "up" ? "var(--up)" : trend === "down" ? "var(--down)" : "var(--muted-foreground)"),
 		},
 	} satisfies ChartConfig;
 	return (
@@ -174,9 +177,14 @@ function TrendLine({
 					content={
 						<ChartTooltipContent
 							indicator="line"
-							labelFormatter={(_, payload) => labelOf(String(payload?.[0]?.payload?.month ?? ""))}
-							formatter={(value) => (
-								<span className={cn(data, "font-semibold text-foreground")}>{format(Number(value))}</span>
+							hideLabel
+							// A custom formatter replaces the whole row, including the date the tooltip would nest in it for a single
+							// series, so the date is written here, beside the value.
+							formatter={(value, _name, item) => (
+								<span className="flex w-full items-baseline justify-between gap-5">
+									<span className="text-muted-foreground">{labelOf(String(item?.payload?.month ?? ""))}</span>
+									<span className={cn(data, "font-semibold text-foreground")}>{format(Number(value))}</span>
+								</span>
 							)}
 						/>
 					}
@@ -462,6 +470,7 @@ function Support({ item }: { item: SupportItem }) {
 						points={item.history.map((h) => ({ month: h.day, value: h.value }))}
 						labelOf={(day) => dayLabel(Date.parse(`${day}T12:00:00Z`) / 1000)}
 						domain={[0, 100]}
+						format={(v) => String(Math.round(v))}
 						className="mt-5 h-20"
 					/>
 				)}
@@ -513,7 +522,7 @@ function HeartRate({ resting, latest }: { resting: HealthItem["resting_hr"]; lat
 	const hr = resting ?? latest;
 	if (!hr) return null;
 	return (
-		<Tile label={resting ? "Resting heart rate" : "Heart rate"} note={ago(hr.at)} dashed>
+		<Tile label={resting ? "Resting heart rate" : "Heart rate"} note={ago(hr.at)}>
 			<div className="my-auto flex flex-col gap-5 py-4">
 				<div className="flex items-center gap-5">
 					<Heart bpm={hr.bpm} />
@@ -525,7 +534,7 @@ function HeartRate({ resting, latest }: { resting: HealthItem["resting_hr"]; lat
 				<p className="text-xs text-muted-foreground">
 					{resting
 						? "The latest resting reading. The heart beats at this rate."
-						: "Average over the latest hour, and the heart beats at this rate. A resting rate replaces it once the phone sends one."}
+						: "Average over the latest hour. The heart beats at this rate."}
 				</p>
 			</div>
 		</Tile>
@@ -573,21 +582,17 @@ function sumPerDay(points: { ts: number; value: number }[]) {
 }
 const mean = (values: number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
 
-function Steps({ steps, kcal }: { steps: NonNullable<HealthItem["steps"]>; kcal: HealthItem["active_kcal"] }) {
-	const today = lastDays(1)[0];
-	const perDay = sumPerDay(steps);
-	const days = lastDays(14).map((day) => ({ day, value: perDay.get(day) ?? 0 }));
-	const average = mean(days.filter((d) => d.day !== today && d.value > 0).map((d) => d.value));
-	const kcalToday = kcal ? (sumPerDay(kcal).get(today) ?? 0) : 0;
+// Steps arrive as daily totals (days in the owner's timezone, today partial and last), so nothing here is hourly.
+function Steps({ days, at }: { days: NonNullable<HealthItem["steps_daily"]>; at: number }) {
 	const whole = (n: number) => Math.round(n).toLocaleString("en-US");
+	const today = days.at(-1);
+	const average = mean(days.slice(0, -1).filter((d) => d.value > 0).map((d) => d.value));
 	return (
-		<Tile label="Steps" note={ago(steps.at(-1)!.ts)} dashed>
-			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>{whole(perDay.get(today) ?? 0)}</p>
-			<p className="mt-2 text-xs text-muted-foreground">
-				today so far{kcalToday > 0 && <> · <span className={data}>{whole(kcalToday)}</span> kcal active</>}
-			</p>
+		<Tile label="Steps" note={ago(at)}>
+			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>{whole(today?.value ?? 0)}</p>
+			<p className="mt-2 text-xs text-muted-foreground">today so far</p>
 			<p className="mt-6 text-xs text-muted-foreground">
-				Daily, last 14 days{average !== null && <> · average <span className={data}>{whole(average)}</span></>}
+				Daily, last {days.length} days{average !== null && <> · average <span className={data}>{whole(average)}</span></>}
 			</p>
 			<DayBars points={days} format={whole} className="mt-3 h-28" />
 		</Tile>
@@ -609,7 +614,13 @@ function Sleep({ sleep }: { sleep: NonNullable<HealthItem["sleep"]> }) {
 			<p className="mt-6 text-xs text-muted-foreground">
 				Asleep per night, last 14 days{average !== null && <> · 7-night average <span className={data}>{hm(average)}</span></>}
 			</p>
-			<DayBars points={nights} format={hm} className="mt-3 h-28" />
+			<TrendLine
+				points={nights.filter((n) => n.value > 0).map((n) => ({ month: n.day, value: n.value }))}
+				labelOf={dayKeyLabel}
+				format={hm}
+				color="var(--foreground)"
+				className="mt-3 h-28"
+			/>
 		</Tile>
 	);
 }
@@ -682,7 +693,13 @@ function ScreenTime({ screen }: { screen: NonNullable<HealthItem["screen"]> }) {
 							))}
 						</div>
 					</div>
-					<DayBars points={days} format={hm} className="mt-4 h-36" />
+					<TrendLine
+						points={days.filter((d) => d.day !== today && d.value > 0).map((d) => ({ month: d.day, value: d.value }))}
+						labelOf={dayKeyLabel}
+						format={hm}
+						color="var(--foreground)"
+						className="mt-4 h-36"
+					/>
 				</div>
 			</div>
 		</Tile>
@@ -691,10 +708,10 @@ function ScreenTime({ screen }: { screen: NonNullable<HealthItem["screen"]> }) {
 
 function Health({ item }: { item: HealthItem }) {
 	return (
-		<Section title={`${item.label} · private`}>
+		<Section title={item.label}>
 			<div className="flex flex-wrap gap-4">
 				<HeartRate resting={item.resting_hr} latest={item.heart_rate} />
-				{item.steps && <Steps steps={item.steps} kcal={item.active_kcal} />}
+				{item.steps_daily && <Steps days={item.steps_daily} at={item.updated_at} />}
 				{item.sleep && <Sleep sleep={item.sleep} />}
 				{item.screen && <ScreenTime screen={item.screen} />}
 			</div>

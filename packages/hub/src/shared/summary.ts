@@ -104,23 +104,22 @@ export type SupportItem = {
 	history?: { day: string; value: number }[]; // daily averages (UTC days), last 90 days, oldest first
 };
 
-// Health and screen time from the phone. Private view only (never in the public summary). Hourly points are
-// summed into the viewer's own local days by the page, because the hub doesn't know the viewer's timezone.
+// Health from the phone. Public: the latest heart rate (and resting rate once sent) and daily step totals, as the
+// metric catalog allows. The private view (a summary:extra token) also carries sleep and screen time; those fields
+// are null for everyone else. Sleep and screen time points are summed into the viewer's own local days by the page.
 export type HealthItem = {
 	kind: "health";
 	id: string;
 	label: string;
-	private: true;
 	updated_at: number;
 	resting_hr: { bpm: number; at: number } | null; // the latest resting heart rate, and when it was measured
 	heart_rate: { bpm: number; at: number } | null; // the latest hourly average heart rate (shown until resting arrives)
-	steps: { ts: number; value: number }[] | null; // per hour (ts = start of the hour), last 30 days
-	active_kcal: { ts: number; value: number }[] | null; // per hour, last 30 days
-	sleep: { ts: number; value: number }[] | null; // seconds asleep per night, ts = when the night ended, last 30 days
+	steps_daily: { day: string; value: number }[] | null; // 14 days of totals, oldest first, today (partial) last; days in the owner's timezone
+	sleep: { ts: number; value: number }[] | null; // private view: seconds asleep per night, ts = when the night ended, last 30 days
 	screen: {
 		total: { ts: number; value: number }[]; // seconds of screen time per hour, last 30 days
 		apps: { name: string; points: { ts: number; value: number }[] }[]; // the same per app, last 48 hours
-	} | null;
+	} | null; // private view
 };
 
 export type SummaryItem = MoneyItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem;

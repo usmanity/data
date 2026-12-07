@@ -160,19 +160,18 @@ summary.get("/", async (c) => {
 		items.push({ kind: "support", id: "support", label: "Support level", updated_at: feeling.updated_at, value: feeling.level,
 			history: await supportDaily(90).catch(() => []) });
 	}
-	// Health and screen time from the phone: the private view only, never the public summary.
-	const health = extra ? await healthSummary().catch(() => null) : null;
+	// Health from the phone. What is public (heart rate, steps as daily totals) follows the metric catalog; sleep and
+	// screen time come only with the private view's token.
+	const health = await healthSummary(extra).catch(() => null);
 	if (health) {
 		items.push({
 			kind: "health",
 			id: "health",
 			label: "Health",
-			private: true,
 			updated_at: health.updated_at,
 			resting_hr: health.resting_hr,
 			heart_rate: health.heart_rate,
-			steps: health.steps,
-			active_kcal: health.active_kcal,
+			steps_daily: health.steps_daily,
 			sleep: health.sleep,
 			screen: health.screen,
 		});

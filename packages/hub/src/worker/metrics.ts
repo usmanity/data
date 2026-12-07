@@ -177,6 +177,8 @@ metrics.get("/:source/series", requireScope(["metrics:read", "metrics:admin"]), 
 	return c.json({ source, metric, bucket, from, to, points });
 });
 
+// Health and screen time (health.*, screen.*) never appear here even when the catalog marks them public: they reach the
+// page only through the Health item (healthSummary), as daily totals or the latest reading, never as hourly history.
 // For the homepage: the public metrics of each public source, plus the last 24 hours as hourly averages
 // for a sparkline. Only metrics flagged public in metric_catalog appear, and sources go out under their
 // public_label.
@@ -199,6 +201,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			 JOIN metric_catalog c ON c.metric = s.metric AND c.public = 1
 			 JOIN sources r ON r.id = s.source AND r.public = 1
 			 WHERE s.ts = (SELECT MAX(ts) FROM metric_samples WHERE source = s.source AND metric = s.metric)
+			   AND s.metric NOT LIKE 'health.%' AND s.metric NOT LIKE 'screen.%'
 			 ORDER BY c.sort, s.metric`,
 		),
 		d.prepare(
@@ -206,7 +209,8 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			 FROM metric_samples s
 			 JOIN metric_catalog c ON c.metric = s.metric AND c.public = 1
 			 JOIN sources r ON r.id = s.source AND r.public = 1
-			 WHERE s.ts >= ? GROUP BY s.source, s.metric, hour ORDER BY hour`,
+			 WHERE s.ts >= ? AND s.metric NOT LIKE 'health.%' AND s.metric NOT LIKE 'screen.%'
+			 GROUP BY s.source, s.metric, hour ORDER BY hour`,
 		).bind(dayAgo),
 		d.prepare("SELECT id, label, public_label, kind, last_seen_at FROM sources WHERE public = 1 ORDER BY sort, id"),
 	]);
@@ -268,80 +272,99 @@ export type HealthSummary = {
 	updated_at: number;
 	resting_hr: { bpm: number; at: number } | null; // health.resting_hr_bpm, once the phone sends it
 	heart_rate: { bpm: number; at: number } | null; // the latest hourly average heart rate
-	steps: Pt[] | null; // per hour, last 30 days
-	active_kcal: Pt[] | null; // per hour, last 30 days
-	sleep: Pt[] | null; // seconds asleep per night, ts = when the night ended, last 30 days
-	screen: {
-		total: Pt[];
-		apps: { name: string; points: Pt[] }[];
-	} | null;
+	steps_daily: { day: string; value: number }[] | null; // 14 days of totals, days in HEALTH_TZ; today is partial
+	sleep: Pt[] | null; // private view only: seconds asleep per night, ts = when the night ended, last 30 days
+	screen: { total: Pt[]; apps: { name: string; points: Pt[] }[] } | null; // private view only
 };
 
+// Days for step totals are the owner's, since the hub can't know a viewer's timezone.
+const HEALTH_TZ = "America/Los_Angeles";
+const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: HEALTH_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+const dayKey = (ts: number) => dayFormat.format(new Date(ts * 1000)); // "2026-12-04"
+
 // What the iPhone app reports (source "iphone"): health.resting_hr_bpm, health.heart_rate_bpm (hourly average),
-// health.steps and health.active_energy_kcal (per hour), health.sleep_asleep_s (per night), screen.total_s as seconds
-// per hour, and one metric per app, screen.app.<id>, also seconds per hour, with the display name in the sample's
-// tags ({"name":"Safari"}). Returns null until the phone has reported any of it.
-export async function healthSummary(): Promise<HealthSummary | null> {
+// health.steps (per hour), health.sleep_asleep_s (per night), screen.total_s as seconds per hour, and one metric per
+// app, screen.app.<id>, also seconds per hour, with the display name in the sample's tags ({"name":"Safari"}).
+//
+// Public part: only heart rate, resting heart rate and steps, and only the ones the catalog marks public. Steps go out
+// as daily totals, never hourly. With `extra` (the private view), everything: sleep, screen time, and the hidden
+// metrics too. Returns null until there is anything to show.
+export async function healthSummary(extra: boolean): Promise<HealthSummary | null> {
 	const d = db();
 	const since30 = now() - 30 * 24 * 3600;
 	const since48 = now() - 48 * 3600;
+	const { results: flagged } = await d.prepare(
+		"SELECT metric FROM metric_catalog WHERE public = 1 AND metric IN ('health.resting_hr_bpm', 'health.heart_rate_bpm', 'health.steps')",
+	).all<{ metric: string }>();
+	const isPublic = new Set(flagged.map((r) => r.metric));
+	const show = (metric: string) => extra || isPublic.has(metric);
+
 	// Rolled-up hours (after a week) and raw samples read the same way; ts is a point's time.
 	const both = (metric: string) =>
 		`SELECT ts, value FROM metric_samples WHERE source = 'iphone' AND metric = '${metric}' AND ts >= ?1
 		 UNION ALL SELECT hour_ts, avg FROM metric_hourly WHERE source = 'iphone' AND metric = '${metric}' AND hour_ts >= ?1`;
-	const latest = (metric: string) => d.prepare(`SELECT ts, value FROM (${both(metric)}) ORDER BY ts DESC LIMIT 1`).bind(0);
-	const series = (metric: string) => d.prepare(`SELECT ts, value FROM (${both(metric)}) ORDER BY ts`).bind(since30);
-	const [resting, heart, steps, kcal, sleep, total, apps] = await d.batch<Record<string, unknown>>([
+	const latest = async (metric: string) =>
+		show(metric)
+			? ((await d.prepare(`SELECT ts, value FROM (${both(metric)}) ORDER BY ts DESC LIMIT 1`).bind(0).all<Pt>()).results[0] ?? null)
+			: null;
+	const series = async (metric: string, since: number) =>
+		(await d.prepare(`SELECT ts, value FROM (${both(metric)}) ORDER BY ts`).bind(since).all<Pt>()).results;
+
+	const [restingRow, heartRow, stepPoints] = await Promise.all([
 		latest("health.resting_hr_bpm"),
 		latest("health.heart_rate_bpm"),
-		series("health.steps"),
-		series("health.active_energy_kcal"),
-		series("health.sleep_asleep_s"),
-		series("screen.total_s"),
-		d.prepare(
-			`SELECT metric, ts, value, json_extract(tags, '$.name') AS name FROM metric_samples
-			 WHERE source = 'iphone' AND metric LIKE 'screen.app.%' AND ts >= ? ORDER BY ts`,
-		).bind(since48),
+		show("health.steps") ? series("health.steps", now() - 16 * 24 * 3600) : Promise.resolve([] as Pt[]),
 	]);
 
-	const one = (r: D1Result<Record<string, unknown>>) => (r.results as Pt[])[0];
-	const pts = (r: D1Result<Record<string, unknown>>) => {
-		const rows = r.results as Pt[];
-		return rows.length ? rows : null;
-	};
-	const restingRow = one(resting);
-	const heartRow = one(heart);
-	const totalPoints = (total.results as Pt[]) ?? [];
-	const byApp = new Map<string, { name: string; points: Pt[] }>();
-	for (const r of apps.results as { metric: string; ts: number; value: number; name: string | null }[]) {
-		const entry = byApp.get(r.metric) ?? {
-			// Without a name tag, make one from the metric: screen.app.com.burbn.instagram -> "Instagram"
-			name: r.metric.split(".").at(-1)!.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase()),
-			points: [],
-		};
-		if (r.name) entry.name = r.name;
-		entry.points.push({ ts: r.ts, value: r.value });
-		byApp.set(r.metric, entry);
+	let stepsDaily: HealthSummary["steps_daily"] = null;
+	if (stepPoints.length) {
+		const perDay = new Map<string, number>();
+		for (const p of stepPoints) perDay.set(dayKey(p.ts), (perDay.get(dayKey(p.ts)) ?? 0) + p.value);
+		const days = [...new Set(Array.from({ length: 14 }, (_, i) => dayKey(now() - (13 - i) * 86400)))];
+		stepsDaily = days.map((day) => ({ day, value: Math.round(perDay.get(day) ?? 0) }));
 	}
-	// Bound the payload: the heaviest 40 apps are plenty for a top 3.
-	const appList = [...byApp.values()]
-		.sort((a, b) => b.points.reduce((x, p) => x + p.value, 0) - a.points.reduce((x, p) => x + p.value, 0))
-		.slice(0, 40);
 
-	const result: HealthSummary = {
-		updated_at: 0,
-		resting_hr: restingRow ? { bpm: Math.round(restingRow.value * 10) / 10, at: restingRow.ts } : null,
-		heart_rate: heartRow ? { bpm: Math.round(heartRow.value * 10) / 10, at: heartRow.ts } : null,
-		steps: pts(steps),
-		active_kcal: pts(kcal),
-		sleep: pts(sleep),
-		screen: totalPoints.length || appList.length ? { total: totalPoints, apps: appList } : null,
-	};
+	let sleep: Pt[] | null = null;
+	let screen: HealthSummary["screen"] = null;
+	if (extra) {
+		const [sleepRows, totalRows, appRows] = await Promise.all([
+			series("health.sleep_asleep_s", since30),
+			series("screen.total_s", since30),
+			d.prepare(
+				`SELECT metric, ts, value, json_extract(tags, '$.name') AS name FROM metric_samples
+				 WHERE source = 'iphone' AND metric LIKE 'screen.app.%' AND ts >= ? ORDER BY ts`,
+			).bind(since48).all<{ metric: string; ts: number; value: number; name: string | null }>(),
+		]);
+		sleep = sleepRows.length ? sleepRows : null;
+		const byApp = new Map<string, { name: string; points: Pt[] }>();
+		for (const r of appRows.results) {
+			const entry = byApp.get(r.metric) ?? {
+				// Without a name tag, make one from the metric: screen.app.com.burbn.instagram -> "Instagram"
+				name: r.metric.split(".").at(-1)!.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase()),
+				points: [],
+			};
+			if (r.name) entry.name = r.name;
+			entry.points.push({ ts: r.ts, value: r.value });
+			byApp.set(r.metric, entry);
+		}
+		// Bound the payload: the heaviest 40 apps are plenty for a top 3.
+		const apps = [...byApp.values()]
+			.sort((a, b) => b.points.reduce((x, p) => x + p.value, 0) - a.points.reduce((x, p) => x + p.value, 0))
+			.slice(0, 40);
+		screen = totalRows.length || apps.length ? { total: totalRows, apps } : null;
+	}
+
 	const newest = [
-		result.resting_hr?.at, result.heart_rate?.at, result.steps?.at(-1)?.ts, result.active_kcal?.at(-1)?.ts,
-		result.sleep?.at(-1)?.ts, totalPoints.at(-1)?.ts, ...appList.map((a) => a.points.at(-1)?.ts),
+		restingRow?.ts, heartRow?.ts, stepPoints.at(-1)?.ts, sleep?.at(-1)?.ts, screen?.total.at(-1)?.ts,
+		...(screen?.apps.map((a) => a.points.at(-1)?.ts) ?? []),
 	].filter((t): t is number => typeof t === "number");
 	if (newest.length === 0) return null;
-	result.updated_at = Math.max(...newest);
-	return result;
+	return {
+		updated_at: Math.max(...newest),
+		resting_hr: restingRow ? { bpm: Math.round(restingRow.value * 10) / 10, at: restingRow.ts } : null,
+		heart_rate: heartRow ? { bpm: Math.round(heartRow.value * 10) / 10, at: heartRow.ts } : null,
+		steps_daily: stepsDaily,
+		sleep,
+		screen,
+	};
 }
