@@ -122,7 +122,29 @@ export type HealthItem = {
 	} | null; // private view
 };
 
-export type SummaryItem = MoneyItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem;
+// Feeds: data types a computer writes to with a key (`data generate <feed> --source <device>`). Private view only.
+// Each device that writes to a feed is tracked on its own, so readings can be followed per computer over time.
+export type FeedsItem = {
+	kind: "feeds";
+	id: string;
+	label: string;
+	updated_at: number;
+	feeds: {
+		slug: string;
+		label: string;
+		view: string | null; // a dedicated view for this data type, or null: the page shows its generic tile and says so
+		last_write_at: number | null;
+		devices: {
+			id: string;
+			name: string; // the device's real name (this is the private view)
+			seen_at: number | null;
+			hosts: string[]; // hostnames the device has reported alongside its readings, if any
+			fields: { field: string; unit: string | null; latest: { value: number; at: number }; points: { ts: number; value: number }[] }[];
+		}[];
+	}[];
+};
+
+export type SummaryItem = MoneyItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem | FeedsItem;
 
 // `extra: true` means the caller held a summary:extra token and this is the private view. It is never cached.
 export type Summary = { items: SummaryItem[]; generated_at: string; extra?: boolean };

@@ -36,9 +36,20 @@ SMOKE_TOKEN="smoke-$RANDOM-$RANDOM"
 	runSql("DELETE FROM metric_hourly WHERE metric LIKE ?", ["smoke.%"]);
 	runSql("DELETE FROM metric_samples WHERE source = ?", ["iphone"]);
 	// The private view includes card interest, which needs a complete past month to show: give the throwaway database one.
+	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-%"]);
+	runSql("DELETE FROM feeds WHERE slug LIKE ?", ["smoke-%"]);
+	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR source = ?", ["smoke_%", "smoke-box"]);
+	runSql("DELETE FROM metric_catalog WHERE metric LIKE ?", ["smoke_%"]);
+	runSql("DELETE FROM sources WHERE id = ?", ["smoke-box"]);
 	runSql("DELETE FROM interest_monthly WHERE source = ?", ["smoke"]);
 	runSql("INSERT INTO interest_monthly (month, account, kind, amount_cents, source) VALUES (?, ?, ?, ?, ?)", ["2025-01", "Test Card", "charged", 12345, "smoke"]);
 ')
+
+# Feed keys, made with the real CLI: one feed that only takes declared fields, and a second feed for a wrong-feed test.
+FEED=$(node --no-warnings packages/hub/scripts/data.mjs generate smoke-feed --source smoke-box --device-label "Smoke Box" --fields cycles,health_pct:% --json)
+FEED_KEY=$(echo "$FEED" | jq -r .key)
+OTHER=$(node --no-warnings packages/hub/scripts/data.mjs generate smoke-other --source smoke-box --json)
+OTHER_KEY=$(echo "$OTHER" | jq -r .key)
 
 # Job control gives the dev server its own process group, so cleanup stops
 # cf, Vite, and workerd together.
@@ -156,6 +167,32 @@ for want in '"screen":{"total"' '"name":"Safari"' '"sleep":[{"ts"'; do
 done
 grep -qi '^cache-control: no-store' /tmp/smoke-extra-headers && echo "ok   private view is no-store" || { echo "FAIL private view is cacheable"; fail=1; }
 rm -f /tmp/smoke-extra-headers
+
+# Feeds: written with a key bound to one device, by body, query string, header or form; unknown data types reported.
+F=/api/in/smoke-feed
+check "$F?key=$FEED_KEY" 200 '"device":"smoke-box"' -X POST -H 'content-type: application/json' -d '{"cycles":312,"health_pct":88,"host":"smoke-host"}'
+check "$F?key=$FEED_KEY" 200 '"metric":"smoke_feed.cycles","value":312' -X POST -H 'content-type: application/json' -d '{"cycles":312}'
+check "$F?key=$FEED_KEY&cycles=313&health_pct=87" 200 '"metric":"smoke_feed.cycles","value":313'
+check "$F" 200 '"value":314' -X POST -H "x-data-key: $FEED_KEY" -H 'content-type: application/x-www-form-urlencoded' -d 'cycles=314'
+check "$F?key=$FEED_KEY" 200 '"value":315' -X POST -H "content-type: application/json" -d "{\"cycles\":\"315\",\"ts\":\"$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)\"}"
+check "$F?key=$FEED_KEY" 200 '"rejected":[{"field":"foo"' -X POST -H 'content-type: application/json' -d '{"cycles":316,"foo":1}'
+check "$F?key=$FEED_KEY" 422 '"error":"no_data"' -X POST -H 'content-type: application/json' -d '{"foo":1}'
+check "$F?key=$FEED_KEY" 422 'a number field' -X POST -H 'content-type: application/json' -d '{"cycles":"lots"}'
+check "$F?key=$FEED_KEY" 200 '"stored":[{"metric":"smoke_feed.cycles","value":42' -X POST -H 'content-type: application/json' -d "[{\"cycles\":42,\"ts\":$((NOW - 3600))},{\"cycles\":43}]"
+check "$F" 401 'unauthorized'
+check "$F?key=wrong" 401 'unauthorized'
+check "$F?key=$OTHER_KEY" 403 'forbidden' -X POST -d '{"cycles":1}'
+# The data type is removed while a key for it still exists: the sender is told, not just refused.
+(cd packages/hub && node --no-warnings --input-type=module -e 'import { runSql } from "./scripts/d1.mjs"; runSql("DELETE FROM feeds WHERE slug = ?", ["smoke-other"]);')
+check "/api/in/smoke-other?key=$OTHER_KEY" 422 '"error":"unknown_data_type"' -X POST -d '{"cycles":1}'
+# A reading at its own timestamp, so no later write in the same second can overwrite its host tag.
+check "$F?key=$FEED_KEY" 200 '"tags":{"host":"smoke-host"}' -X POST -H 'content-type: application/json' -d "{\"cycles\":50,\"host\":\"smoke-host\",\"ts\":$((NOW - 7200))}"
+FEED_PRIVATE=$(curl -s "${EXTRA[@]}" "$BASE/api/summary")
+FEED_PUBLIC=$(curl -s "$BASE/api/summary")
+for want in '"kind":"feeds"' '"slug":"smoke-feed"' '"name":"Smoke Box"' '"hosts":["smoke-host"]' '"view":null'; do
+	[[ $FEED_PRIVATE == *"$want"* ]] && echo "ok   private view lists the feed: $want" || { echo "FAIL private view lacks $want"; fail=1; }
+done
+[[ $FEED_PUBLIC != *'smoke-feed'* && $FEED_PUBLIC != *'"kind":"feeds"'* && $FEED_PUBLIC != *'smoke_feed'* ]] && echo "ok   public summary has nothing from the feed" || { echo "FAIL public summary shows the feed"; fail=1; }
 
 if [[ $fail -ne 0 ]]; then
 	echo "--- dev server log ---"

@@ -17,7 +17,7 @@ function databaseId() {
 	return id;
 }
 
-function localDatabaseFile() {
+export function localDatabaseFile() {
 	const state = process.env.HUB_STATE_DIR ?? join(hubDir, ".cloudflare/state");
 	const dir = join(state, "v3/d1/miniflare-D1DatabaseObject");
 	let files;

@@ -4,6 +4,7 @@ import { hasScope } from "./auth.ts";
 import type { Summary, SummaryItem } from "../shared/summary.ts";
 import { activeBikes, latestBikeMileage } from "./bikes.ts";
 import { interestByMonth } from "./interest.ts";
+import { feedsSummary } from "./ingest.ts";
 import { healthSummary, publicSources } from "./metrics.ts";
 import { currentSupport, supportDaily } from "./support.ts";
 
@@ -175,6 +176,19 @@ summary.get("/", async (c) => {
 			sleep: health.sleep,
 			screen: health.screen,
 		});
+	}
+	// Feeds written by remote computers: the private view only, since a feed is private until its metrics are made public.
+	if (extra) {
+		const feeds = await feedsSummary().catch(() => []);
+		if (feeds.length) {
+			items.push({
+				kind: "feeds",
+				id: "feeds",
+				label: "Feeds",
+				updated_at: Math.max(0, ...feeds.map((f) => f.last_write_at ?? 0)),
+				feeds,
+			});
+		}
 	}
 	if (extra) c.header("cache-control", "no-store, private");
 	return c.json({ items, generated_at: new Date().toISOString(), ...(extra ? { extra: true } : {}) } satisfies Summary);

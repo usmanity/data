@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, Cell, ReferenceLine, XAxis, YAxis } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
-import type { ActivityItem, HealthItem, InterestItem, MoneyItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
+import type { ActivityItem, FeedsItem, HealthItem, InterestItem, MoneyItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
 
 // Type roles: labels and headings are Inter (the default sans); every figure, date and reading is Iosevka
 // via `font-mono`, with `tracking-wide` because Iosevka is narrow.
@@ -719,6 +719,85 @@ function Health({ item }: { item: HealthItem }) {
 	);
 }
 
+// ---- Feeds (private view only) ---------------------------------------------------------------------------------
+// Data types a computer writes to with a key. There is no dedicated view for a new data type, so each gets this
+// generic tile, and it says so. Each computer that writes is tracked on its own: the key decides which computer a
+// reading belongs to, so the lines are per device.
+const plain = (n: number) => (Number.isInteger(n) ? n.toLocaleString("en-US") : n.toLocaleString("en-US", { maximumFractionDigits: 2 }));
+type FeedDevice = FeedsItem["feeds"][number]["devices"][number];
+
+function FeedField({ f }: { f: FeedDevice["fields"][number] }) {
+	return (
+		<div className="min-w-0">
+			<div className="flex items-baseline justify-between gap-3">
+				<span className="truncate text-xs text-muted-foreground">{f.field.replace(/_/g, " ")}</span>
+				<span className={cn(data, "shrink-0 text-xs text-muted-foreground")}>{ago(f.latest.at)}</span>
+			</div>
+			<p className={cn(data, "mt-0.5 text-3xl leading-none font-bold")}>
+				{plain(f.latest.value)}
+				{f.unit && <span className="ml-1 text-sm font-normal text-muted-foreground">{f.unit}</span>}
+			</p>
+			<TrendLine
+				points={f.points.map((p) => ({ month: String(p.ts), value: p.value }))}
+				labelOf={(k) => new Date(Number(k) * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric" })}
+				format={(v) => `${plain(v)}${f.unit ? ` ${f.unit}` : ""}`}
+				color="var(--foreground)"
+				className="mt-2 h-16"
+			/>
+		</div>
+	);
+}
+
+function Feeds({ item }: { item: FeedsItem }) {
+	return (
+		<Section title={`${item.label} · private`}>
+			<div className="flex flex-wrap gap-4">
+				{item.feeds.map((feed) => (
+					<Tile
+						key={feed.slug}
+						label={feed.label}
+						grow={feed.devices.length > 1 ? 2 : 1}
+						note={feed.last_write_at ? ago(feed.last_write_at) : "waiting for the first write"}
+						dashed
+					>
+						<div className="mt-4 space-y-6">
+							{feed.devices.length === 0 && (
+								<p className="text-xs text-muted-foreground">No computer has a key for this yet: data generate {feed.slug} --source &lt;device&gt;</p>
+							)}
+							{feed.devices.map((dev) => (
+								<div key={dev.id}>
+									<div className="flex flex-wrap items-baseline justify-between gap-x-3">
+										<h4 className="text-sm font-semibold">{dev.name}</h4>
+										{dev.hosts.length > 0 && (
+											<span className={cn(data, "text-xs", dev.hosts.length > 1 ? "text-down" : "text-muted-foreground")}>
+												{dev.hosts.join(", ")}
+												{dev.hosts.length > 1 && " (more than one host: is this key on two computers?)"}
+											</span>
+										)}
+									</div>
+									{dev.fields.length === 0 ? (
+										<p className="mt-2 text-xs text-muted-foreground">Waiting for the first reading from this computer.</p>
+									) : (
+										<div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-5">
+											{dev.fields.map((f) => <FeedField key={f.field} f={f} />)}
+										</div>
+									)}
+								</div>
+							))}
+						</div>
+						<p className="mt-5 text-xs text-muted-foreground">
+							{feed.view
+								? `This data type is set to use a "${feed.view}" view, which the page doesn't have yet, so this is the generic one.`
+								: "No dedicated view for this data type yet, so this is the generic one."}{" "}
+							It is only in the private view.
+						</p>
+					</Tile>
+				))}
+			</div>
+		</Section>
+	);
+}
+
 // The private view. `?extra` on the page only ASKS for it: the data comes back only if the token the browser
 // sends holds the summary:extra scope, so adding the flag by hand to the public site shows nothing extra. The
 // token is kept in this browser (localStorage) so it is typed once per device.
@@ -822,6 +901,7 @@ export function App() {
 	const life = items.filter((i) => i.kind === "activity");
 	const systems = items.find((i): i is SystemsItem => i.kind === "systems");
 	const health = items.find((i): i is HealthItem => i.kind === "health");
+	const feeds = items.find((i): i is FeedsItem => i.kind === "feeds");
 	const support = items.find((i): i is SupportItem => i.kind === "support");
 
 	// The page follows the data: the section holding the most recently updated stat comes first, so the order
@@ -858,6 +938,7 @@ export function App() {
 				</Section>
 			),
 		},
+		feeds && { key: "feeds", updated: feeds.updated_at, node: <Feeds item={feeds} /> },
 		health && { key: "health", updated: health.updated_at, node: <Health item={health} /> },
 		support && { key: "support", updated: newest([support]), node: <Support item={support} /> },
 		systems && { key: "systems", updated: newest([systems]), node: <Systems item={systems} /> },

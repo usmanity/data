@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { apps } from "./apps.ts";
 import { bikes } from "./bikes.ts";
 import { db } from "./db.ts";
+import { ingest } from "./ingest.ts";
 import { interest } from "./interest.ts";
 import { metrics } from "./metrics.ts";
 import { edge } from "./edge.ts";
@@ -22,6 +23,7 @@ app.get("/health", async (c) => {
 
 app.route("/apps", apps);
 app.route("/bikes", bikes);
+app.route("/in", ingest);
 app.route("/interest", interest);
 app.route("/metrics", metrics);
 app.route("/networth", networth);
