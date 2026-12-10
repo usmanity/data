@@ -53,7 +53,10 @@ const help = () => console.log(`usage:
   data revoke <feed> [--source <device>]
   data view <feed> <systems|history|none>
   data publish <feed> --source <device> [--public-label TEXT]
-  data unpublish <feed> [--source <device>]`);
+  data unpublish <feed> [--source <device>]
+  data limits
+  data stale <metric> <15m|36h|2d|never>      how long a reading stays known (never: always shows its last value)
+  data offline <source> <15m|36h|2d|never>    how long a device may stay silent before it shows as offline`);
 
 if (!command || command === "help" || flags.help) { help(); process.exit(command ? 0 : 1); }
 const db = new DatabaseSync(localDatabaseFile());
@@ -222,6 +225,28 @@ Key in a header instead of the URL (URLs end up in logs):
 		? `"${slug}" from device "${device}" is public ${where}, shown as "${pl?.public_label}". The page lists a device once it has a reading.`
 		: `${device ? `device "${device}"` : "all devices"} of "${slug}" ${device ? "is" : "are"} private again.`);
 	if (command === "publish" && fields.length === 0) console.log("(The feed has no fields yet: a reading sent later is made public automatically for a published device.)");
+} else if (command === "limits") {
+	const fmt = (s) => (s === null ? "never" : s % 86400 === 0 ? `${s / 86400}d` : s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : `${s}s`);
+	console.log("devices (offline after silence of):");
+	for (const s of db.prepare("SELECT id, kind, offline_after_s FROM sources ORDER BY sort, id").all()) console.log(`  ${s.id.padEnd(16)} ${s.kind.padEnd(9)} ${fmt(s.offline_after_s)}`);
+	console.log("readings (unknown after):");
+	for (const m of db.prepare("SELECT metric, stale_after_s FROM metric_catalog WHERE stale_after_s IS NOT NULL ORDER BY metric").all()) console.log(`  ${m.metric.padEnd(28)} ${fmt(m.stale_after_s)}`);
+	console.log("(every other reading never goes unknown)");
+} else if (command === "stale" || command === "offline") {
+	const [name, span] = positional;
+	const usage = `usage: data ${command} <${command === "stale" ? "metric" : "source"}> <15m|36h|2d|never>`;
+	if (!name || !span) die(usage);
+	const m = /^(\d+)([smhd])$/.exec(span);
+	const seconds = span === "never" ? null : m ? Number(m[1]) * { s: 1, m: 60, h: 3600, d: 86400 }[m[2]] : die(usage);
+	if (seconds !== null && seconds < 60) die("the shortest limit is 1m");
+	const table = command === "stale" ? "metric_catalog" : "sources";
+	const key = command === "stale" ? "metric" : "id";
+	const column = command === "stale" ? "stale_after_s" : "offline_after_s";
+	const result = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`).run(seconds, name);
+	if (!result.changes) die(`no ${command === "stale" ? "metric" : "device"} "${name}"`);
+	console.log(seconds === null
+		? `${name}: ${command === "stale" ? "always shows its last value" : "is never shown as offline"}.`
+		: `${name}: ${command === "stale" ? "unknown after" : "offline after"} ${span} of silence.`);
 } else {
 	die(`unknown command "${command}". Try: data help`);
 }

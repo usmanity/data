@@ -151,8 +151,10 @@ summary.get("/", async (c) => {
 				public: s.public,
 				kind: s.kind,
 				seen_at: s.seen_at,
+				checked_in_at: s.checked_in_at,
+				offline_after: s.offline_after,
 				...(s.extra ? { extra: s.extra } : {}),
-				metrics: s.metrics.map(({ metric, label, unit, value, ts, history }) => ({ metric, label, unit, value, at: ts, history })),
+				metrics: s.metrics.map(({ metric, label, unit, value, ts, stale_after, history }) => ({ metric, label, unit, value, at: ts, stale_after, history })),
 			})),
 		});
 	}

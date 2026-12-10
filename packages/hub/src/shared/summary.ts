@@ -78,7 +78,9 @@ export type SystemsItem = {
 		public: boolean; // false: a computer only the private view lists (its label is then its real name)
 		label: string; // e.g. "Linux workstation"
 		kind: "computer" | "phone" | "network" | "account" | "app" | "vehicle" | "sensor";
-		seen_at: number | null; // unix seconds of the device's last report
+		seen_at: number | null; // unix seconds of the newest reading shown on the card
+		checked_in_at: number | null; // unix seconds the device last reported anything (its heartbeat)
+		offline_after: number | null; // seconds without a check-in after which the device is offline; null = never
 		// Only in the private view: the device's real name and every reading that is not public.
 		extra?: {
 			name: string;
@@ -90,6 +92,7 @@ export type SystemsItem = {
 			unit: string | null;
 			value: number; // one decimal
 			at: number; // unix seconds when the reading was taken (lets the page count uptime forward)
+			stale_after: number | null; // seconds after which this reading is no longer known; null = always shows the last value
 			history: number[]; // last 24 hours, hourly averages, oldest first
 		}[];
 	}[];

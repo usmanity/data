@@ -79,3 +79,19 @@ page; ask for it.
   URL works without the abbey cookie. Request bodies there are capped at 128 KB.
 - A key in a URL can be recorded by Cloudflare, proxies or a shell history. Keys are write-only and scoped to one feed
   and one computer, and `data revoke` ends one at once. Use the header form for anything long-lived.
+
+## When a reading is unknown, when a device is offline
+
+Two limits, both optional (`never` is the default for anything new), set from abbey:
+
+```
+data limits                      # what is set now
+data stale net.down_mbps 36h     # a reading is Unknown once it is older than this (battery cycles: leave it unset, it always shows the last count)
+data offline abbey 15m           # a device is Offline when it has not reported anything for this long
+data offline macbook never
+```
+
+An Unknown reading shows as a dithered bar. An Offline device shows all its readings that way. A device's check-in is
+its newest report of any kind, so the home network (daily speed test, but a report every 5 minutes) is judged on the
+report. When the public site cannot reach the hub at all, it serves its last copy and marks every device that has an
+offline limit "Can't reach home".

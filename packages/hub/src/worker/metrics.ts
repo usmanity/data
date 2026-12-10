@@ -192,7 +192,9 @@ export type PublicSource = {
 	public_label: string;
 	kind: "computer" | "phone" | "network" | "account" | "app" | "vehicle" | "sensor"; // what the source is (sources.kind in the database)
 	seen_at: number | null;
-	metrics: { metric: string; label: string; unit: string | null; value: number; ts: number; history: number[] }[];
+	checked_in_at: number | null; // when the device last reported anything (its heartbeat), not when its newest reading was taken
+	offline_after: number | null; // seconds of silence after which the device counts as offline; null = never
+	metrics: { metric: string; label: string; unit: string | null; value: number; ts: number; stale_after: number | null; history: number[] }[];
 	// With `extra`: the real name and every latest reading that is not public.
 	extra?: { name: string; readings: { metric: string; label: string; unit: string | null; value: number; at: number }[] };
 };
@@ -202,7 +204,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 	const dayAgo = now() - 24 * 3600;
 	const [latest, history, srcs] = await d.batch<Record<string, unknown>>([
 		d.prepare(
-			`SELECT s.source, s.metric, c.label, c.unit, s.value, s.ts
+			`SELECT s.source, s.metric, c.label, c.unit, c.stale_after_s, s.value, s.ts
 			 FROM metric_samples s
 			 JOIN metric_catalog c ON c.metric = s.metric AND c.public = 1
 			 JOIN sources r ON r.id = s.source AND r.public = 1
@@ -218,7 +220,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			 WHERE s.ts >= ? AND s.metric NOT LIKE 'health.%' AND s.metric NOT LIKE 'screen.%'
 			 GROUP BY s.source, s.metric, hour ORDER BY hour`,
 		).bind(dayAgo),
-		d.prepare(`SELECT id, label, public_label, kind, last_seen_at, public FROM sources WHERE public = 1 ${extra ? "OR kind = 'computer'" : ""} ORDER BY sort, id`),
+		d.prepare(`SELECT id, label, public_label, kind, last_seen_at, offline_after_s, public FROM sources WHERE public = 1 ${extra ? "OR kind = 'computer'" : ""} ORDER BY sort, id`),
 	]);
 
 	const hist = new Map<string, number[]>();
@@ -227,7 +229,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 		hist.set(key, [...(hist.get(key) ?? []), Math.round(h.value * 10) / 10]);
 	}
 	const bySource = new Map<string, PublicSource["metrics"]>();
-	for (const r of latest.results as { source: string; metric: string; label: string; unit: string | null; value: number; ts: number }[]) {
+	for (const r of latest.results as { source: string; metric: string; label: string; unit: string | null; stale_after_s: number | null; value: number; ts: number }[]) {
 		bySource.set(r.source, [
 			...(bySource.get(r.source) ?? []),
 			{
@@ -236,6 +238,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 				unit: r.unit,
 				value: Math.round(r.value * 10) / 10,
 				ts: r.ts,
+				stale_after: r.stale_after_s,
 				history: hist.get(`${r.source}\0${r.metric}`) ?? [],
 			},
 		]);
@@ -261,18 +264,20 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			]);
 		}
 	}
-	return (srcs.results as { id: string; label: string; public_label: string; kind: PublicSource["kind"]; last_seen_at: number | null; public: number }[])
+	return (srcs.results as { id: string; label: string; public_label: string; kind: PublicSource["kind"]; last_seen_at: number | null; offline_after_s: number | null; public: number }[])
 		.filter((s) => bySource.has(s.id) || (extra && privateBySource.has(s.id)))
 		.map((s) => {
 			const shown = bySource.get(s.id) ?? [];
 			const isPublic = s.public === 1 && shown.length > 0;
-			// When the newest reading on the card was taken, not when the device last checked in: the home
-			// network checks in every 5 minutes but its speed test only runs daily.
+			// seen_at is when the newest reading on the card was taken; checked_in_at is when the device last reported
+			// anything. They differ for the home network: it checks in every 5 minutes but its speed test runs daily.
 			return {
 				public: isPublic,
 				public_label: isPublic ? s.public_label : s.label, // a computer that isn't public shows under its real name, in the private view only
 				kind: s.kind,
 				seen_at: shown.length ? Math.max(...shown.map((m) => m.ts)) : s.last_seen_at,
+				checked_in_at: s.last_seen_at,
+				offline_after: s.offline_after_s,
 				metrics: shown,
 				...(extra ? { extra: { name: s.label, readings: privateBySource.get(s.id) ?? [] } } : {}),
 			};

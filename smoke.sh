@@ -142,7 +142,7 @@ check "/api/metrics/abbey/series?metric=smoke.temp&from=$((OLD - 3600))&bucket=h
 # Public summary: a public metric shows up under the generic name; real source ids and private metrics don't.
 check /api/metrics/macbook/samples 200 '"accepted":1' -X POST "${MAC[@]}" -d "{\"samples\":[{\"metric\":\"cpu.temp_c\",\"value\":55.25,\"ts\":$NOW}]}"
 SUMMARY=$(curl -s "$BASE/api/summary")
-for want in '"kind":"systems"' '"label":"Laptop"' '"metric":"cpu.temp_c","label":"CPU temperature","unit":"°C","value":55.3'; do
+for want in '"kind":"systems"' '"label":"Laptop"' '"metric":"cpu.temp_c","label":"CPU temperature","unit":"°C","value":55.3' '"stale_after":900' '"offline_after":null' '"checked_in_at":'; do
 	[[ $SUMMARY == *"$want"* ]] && echo "ok   summary has $want" || { echo "FAIL summary lacks $want"; fail=1; }
 done
 for banned in macbook MacBook smoke.temp; do

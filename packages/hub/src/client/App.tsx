@@ -48,12 +48,12 @@ function dayLabel(seconds: number): string {
 }
 
 // One freshness scheme for the whole page: "Updated 3 min ago" while a reading is under two days old, then its date.
-function stampText(seconds: number, now = Date.now() / 1000): string {
+function stampText(seconds: number, now = Date.now() / 1000, word = "Updated"): string {
 	const s = Math.max(0, Math.round(now - seconds));
-	if (s < 90) return "Updated just now";
-	if (s < 5400) return `Updated ${Math.round(s / 60)} min ago`;
-	if (s < 172800) return `Updated ${Math.round(s / 3600)} h ago`;
-	return `Updated ${dayLabel(seconds)}`;
+	if (s < 90) return `${word} just now`;
+	if (s < 5400) return `${word} ${Math.round(s / 60)} min ago`;
+	if (s < 172800) return `${word} ${Math.round(s / 3600)} h ago`;
+	return `${word} ${dayLabel(seconds)}`;
 }
 // A tile whose newest reading is older than this is drawn as an outline instead of a filled tile.
 const STALE_SECONDS = 21 * 86400;
@@ -67,9 +67,9 @@ function useNow(everyMs = 30000): number {
 	}, [everyMs]);
 	return now;
 }
-function Stamp({ at, className }: { at: number; className?: string }) {
+function Stamp({ at, word, className }: { at: number; word?: string; className?: string }) {
 	const now = useNow();
-	return <p className={cn(data, "text-xs text-muted-foreground", className)}>{stampText(at, now)}</p>;
+	return <p className={cn(data, "text-xs text-muted-foreground", className)}>{stampText(at, now, word)}</p>;
 }
 
 type Direction = "up" | "down" | "flat";
@@ -410,8 +410,6 @@ const rounded = (value: number) => (value < 10 ? String(Math.round(value * 10) /
 // from the reading's own timestamp. If the reading is older than FRESH_SECONDS (the device went quiet), it stops
 // and shows the last known value instead of counting for a machine that may be down.
 const FRESH_SECONDS = 15 * 60;
-// A computer that has not reported for this long is shown as offline (the uptime stops counting at the same moment).
-const OFFLINE_SECONDS = FRESH_SECONDS;
 
 function duration(total: number): string {
 	const d = Math.floor(total / 86400);
@@ -435,7 +433,9 @@ function LiveUptime({ value, at }: { value: number; at: number }) {
 // newest one's age on the right. No status colours or alerts: a computer that has gone quiet is dimmed and
 // marked "Offline", and every reading reads "Unknown" because the last values may no longer be true (no red,
 // nothing flashing).
-function Systems({ item }: { item: SystemsItem }) {
+// `unreachable`: the edge could not reach the hub, so what is shown is the last copy it kept (`lastContact`, unix
+// seconds). Nothing can be known about a device then, so every device that can go offline reads as offline.
+function Systems({ item, unreachable, lastContact }: { item: SystemsItem; unreachable: boolean; lastContact: number | null }) {
 	const now = useNow();
 	return (
 		<Section title={item.label}>
@@ -443,7 +443,12 @@ function Systems({ item }: { item: SystemsItem }) {
 				{[...item.machines].sort((a, b) => (b.seen_at ?? 0) - (a.seen_at ?? 0)).map((m) => {
 					// A computer that is only in the private view has no public readings: its own readings are the row.
 					const shown = m.metrics.length > 0 ? m.metrics : (m.extra?.readings ?? []);
-					const offline = m.kind === "computer" && m.seen_at != null && now - m.seen_at > OFFLINE_SECONDS;
+					// The device's heartbeat is when it last reported anything, which can be far newer than its newest reading
+					// (the home network checks in every 5 minutes but its speed test is daily). A device with no limit (a laptop
+					// that sends battery cycles now and then) is never offline.
+					const heartbeat = m.checked_in_at ?? m.seen_at;
+					const silent = m.offline_after != null && heartbeat != null && now - heartbeat > m.offline_after;
+					const offline = silent || (unreachable && m.offline_after != null);
 					return (
 					<div
 						key={m.id}
@@ -457,17 +462,27 @@ function Systems({ item }: { item: SystemsItem }) {
 							{offline && (
 								<span className="mt-1 flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
 									<span className="size-2 rounded-full border border-muted-foreground" aria-hidden />
-									Offline
+									{unreachable && !silent ? "Can't reach home" : "Offline"}
 								</span>
 							)}
 							{!m.public && <span className="block text-xs font-normal text-muted-foreground">private view only</span>}
 						</h3>
 <dl className="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-4">
-							{shown.map((x, i) => (
+							{shown.map((x, i) => {
+								// A reading is unknown when its device is offline or it is older than its own limit (a speed test that has
+								// not run for 36 hours). With no limit it always shows its last value.
+								const limit = "stale_after" in x ? (x.stale_after as number | null) : null;
+								const stale = limit != null && now - x.at > limit;
+								const unknown = offline || stale;
+								// A reading much older than its device's last check-in says how old it is.
+								const age = !unknown && heartbeat != null && heartbeat - x.at > 3600 ? stampText(x.at, now, "").trim() : null;
+								return (
 								<div key={x.metric}>
-									<dt className="text-xs text-muted-foreground">{x.label}</dt>
-									<dd className={cn(data, "mt-0.5 text-xl font-bold", offline && "font-normal text-muted-foreground")}>
-										{offline ? (
+									<dt className="text-xs text-muted-foreground">
+										{x.label}
+									</dt>
+									<dd className={cn(data, "mt-0.5 text-xl font-bold", unknown && "font-normal text-muted-foreground")}>
+										{unknown ? (
 											// A reading that is no longer known: a dithered bar loads, flashes, and settles to gray (index.css).
 											<span
 												role="img"
@@ -489,7 +504,8 @@ function Systems({ item }: { item: SystemsItem }) {
 											</>
 										)}
 									</dd>
-									{!offline && hasBar(x.unit) && (
+									{age && <p className={cn(data, "mt-1 text-xs text-muted-foreground")}>{age}</p>}
+									{!unknown && hasBar(x.unit) && (
 										<div className="mt-2 h-[3px] rounded-full bg-border" aria-hidden>
 											<div
 												className="h-full rounded-full bg-foreground/70"
@@ -498,9 +514,14 @@ function Systems({ item }: { item: SystemsItem }) {
 										</div>
 									)}
 								</div>
-							))}
+							);
+							})}
 						</dl>
-							{m.seen_at ? <Stamp at={m.seen_at} className="md:text-right" /> : null}
+							{unreachable && lastContact && m.offline_after != null ? (
+								<Stamp at={lastContact} word="Last heard" className="md:text-right" />
+							) : heartbeat ? (
+								<Stamp at={heartbeat} className="md:text-right" />
+							) : null}
 						{m.extra && m.metrics.length > 0 && (
 							<details className="md:col-span-3">
 								<summary className="cursor-pointer text-xs text-muted-foreground">
@@ -1174,11 +1195,19 @@ export function App() {
 	const [summary, setSummary] = useState<Summary | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [rejected, setRejected] = useState(false);
+	// The edge answers with its last kept copy when it cannot reach the hub (home); it says so in these headers.
+	const [home, setHome] = useState<{ unreachable: boolean; lastContact: number | null }>({ unreachable: false, lastContact: null });
 
 	// Without ?extra the page never sends a token, so the public view is what it always was.
 	const load = (token: string | null) => {
 		fetch("/api/summary", { headers: wantsExtra && token ? { authorization: `Bearer ${token}` } : {} })
-			.then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+			.then((res) => {
+				setHome({
+					unreachable: res.headers.get("x-cache") === "stale",
+					lastContact: Number(res.headers.get("x-hub-last-contact")) || null,
+				});
+				return res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`));
+			})
 			.then((body: Summary) => {
 				setSummary(body);
 				setError(null);
@@ -1237,7 +1266,7 @@ export function App() {
 		feeds && { key: "feeds", updated: feeds.updated_at, node: <Feeds item={feeds} extra={summary?.extra === true} /> },
 		health && { key: "health", updated: health.updated_at, node: <Health item={health} /> },
 		support && { key: "support", updated: newest([support]), node: <Support item={support} /> },
-		systems && { key: "systems", updated: newest([systems]), node: <Systems item={systems} /> },
+		systems && { key: "systems", updated: newest([systems]), node: <Systems item={systems} unreachable={home.unreachable} lastContact={home.lastContact} /> },
 	]
 		.filter((x) => x !== false && x !== undefined)
 		.sort((a, b) => b.updated - a.updated);
@@ -1245,7 +1274,12 @@ export function App() {
 	const note = "text-sm text-muted-foreground";
 	return (
 		<main className="mx-auto max-w-[70rem] px-6 py-12">
-			<h1 className="mb-12 text-[10px] text-muted-foreground">data.usmanity.com</h1>
+			<h1 className={cn("text-[10px] text-muted-foreground", home.unreachable ? "mb-3" : "mb-12")}>data.usmanity.com</h1>
+			{home.unreachable && (
+				<p role="status" className="mb-12 text-sm text-muted-foreground">
+					Can't reach home right now. Showing the last copy, {home.lastContact ? stampText(home.lastContact, undefined, "").trim() : "from earlier"}.
+				</p>
+			)}
 			{wantsExtra && (
 				<UnlockBar
 					unlocked={summary?.extra === true}

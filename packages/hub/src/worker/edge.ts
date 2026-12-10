@@ -79,6 +79,10 @@ function withCacheState(res: Response, state: "fresh" | "miss" | "stale"): Respo
 	const out = new Response(res.body, res);
 	out.headers.set("cache-control", "no-cache");
 	out.headers.set("x-cache", state);
+	// A stale answer means the hub (home) could not be reached: say when it was last reached, so the page can say
+	// "can't reach home" instead of presenting old readings as current.
+	const fetchedAt = Number(res.headers.get("x-hub-fetched-at") ?? 0);
+	if (state === "stale" && fetchedAt) out.headers.set("x-hub-last-contact", String(Math.floor(fetchedAt / 1000)));
 	out.headers.delete("x-hub-fetched-at");
 	return out;
 }
