@@ -552,10 +552,6 @@ function Support({ item }: { item: SupportItem }) {
 						style={{ left: `calc(0.5rem + (100% - 1rem) * ${value / 100})` }}
 					/>
 				</div>
-				<div className="mt-2 flex justify-between text-xs text-muted-foreground" aria-hidden>
-					<span>Stressed</span>
-					<span>Content</span>
-				</div>
 				</div>
 				{item.history && item.history.length > 1 && (
 					<div className="min-w-0 flex-1">
@@ -1226,10 +1222,7 @@ export function App() {
 	const note = "text-sm text-muted-foreground";
 	return (
 		<main className="mx-auto max-w-[70rem] px-6 py-12">
-			<header className="mb-12 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-				<h1 className="text-2xl font-semibold tracking-tight">data.usmanity.com</h1>
-				<p className="text-xs text-muted-foreground">Newest update first</p>
-			</header>
+			<h1 className="mb-12 text-[10px] text-muted-foreground">data.usmanity.com</h1>
 			{wantsExtra && (
 				<UnlockBar
 					unlocked={summary?.extra === true}
