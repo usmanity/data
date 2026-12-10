@@ -409,7 +409,9 @@ const rounded = (value: number) => (value < 10 ? String(Math.round(value * 10) /
 // Uptime counts up on the page, once a second. The hub only reports every 5 minutes, so the page counts forward
 // from the reading's own timestamp. If the reading is older than FRESH_SECONDS (the device went quiet), it stops
 // and shows the last known value instead of counting for a machine that may be down.
-const FRESH_SECONDS = 20 * 60;
+const FRESH_SECONDS = 15 * 60;
+// A computer that has not reported for this long is shown as offline (the uptime stops counting at the same moment).
+const OFFLINE_SECONDS = FRESH_SECONDS;
 
 function duration(total: number): string {
 	const d = Math.floor(total / 86400);
@@ -430,14 +432,18 @@ function LiveUptime({ value, at }: { value: number; at: number }) {
 }
 
 // Systems: one hairline row per device, under a generic name. Readings sit across the middle and the
-// newest one's age on the right. No status colours or alerts.
+// newest one's age on the right. No status colours or alerts: a computer that has gone quiet is dimmed and
+// marked "Offline", and every reading reads "Unknown" because the last values may no longer be true (no red,
+// nothing flashing).
 function Systems({ item }: { item: SystemsItem }) {
+	const now = useNow();
 	return (
 		<Section title={item.label}>
 			<div className="border-t border-border">
 				{[...item.machines].sort((a, b) => (b.seen_at ?? 0) - (a.seen_at ?? 0)).map((m) => {
 					// A computer that is only in the private view has no public readings: its own readings are the row.
 					const shown = m.metrics.length > 0 ? m.metrics : (m.extra?.readings ?? []);
+					const offline = m.kind === "computer" && m.seen_at != null && now - m.seen_at > OFFLINE_SECONDS;
 					return (
 					<div
 						key={m.id}
@@ -448,14 +454,28 @@ function Systems({ item }: { item: SystemsItem }) {
 					>
 <h3 className="text-base font-semibold">
 							{m.label}
+							{offline && (
+								<span className="mt-1 flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+									<span className="size-2 rounded-full border border-muted-foreground" aria-hidden />
+									Offline
+								</span>
+							)}
 							{!m.public && <span className="block text-xs font-normal text-muted-foreground">private view only</span>}
 						</h3>
 <dl className="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-4">
-							{shown.map((x) => (
+							{shown.map((x, i) => (
 								<div key={x.metric}>
 									<dt className="text-xs text-muted-foreground">{x.label}</dt>
-									<dd className={cn(data, "mt-0.5 text-xl font-bold")}>
-										{x.metric === "uptime_s" ? (
+									<dd className={cn(data, "mt-0.5 text-xl font-bold", offline && "font-normal text-muted-foreground")}>
+										{offline ? (
+											// A reading that is no longer known: a dithered bar loads, flashes, and settles to gray (index.css).
+											<span
+												role="img"
+												aria-label="Unknown"
+												className="dither my-1 block h-5 w-[5.5rem]"
+												style={{ animationDelay: `${i * 140}ms` }}
+											/>
+										) : x.metric === "uptime_s" ? (
 											<LiveUptime value={x.value} at={x.at ?? 0} />
 										) : (
 											<>
@@ -469,7 +489,7 @@ function Systems({ item }: { item: SystemsItem }) {
 											</>
 										)}
 									</dd>
-									{hasBar(x.unit) && (
+									{!offline && hasBar(x.unit) && (
 										<div className="mt-2 h-[3px] rounded-full bg-border" aria-hidden>
 											<div
 												className="h-full rounded-full bg-foreground/70"

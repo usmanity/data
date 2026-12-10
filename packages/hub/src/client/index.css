@@ -101,3 +101,26 @@
 @media (prefers-reduced-motion: reduce) {
 	.heartbeat { animation: none; }
 }
+
+/* An unknown reading: a dotted (dithered) bar that loads up in black, flashes a few times to say "not available",
+   then settles to gray. It plays once, when the reading goes offline. */
+.dither {
+	color: var(--muted-foreground);
+	background-image: radial-gradient(circle, currentColor 0.95px, transparent 1.15px);
+	background-size: 4px 4px;
+	animation: dither-offline 2.4s steps(24, end) both;
+}
+@keyframes dither-offline {
+	0% { clip-path: inset(0 100% 0 0); opacity: 1; color: var(--foreground); }
+	35% { clip-path: inset(0 0 0 0); opacity: 1; color: var(--foreground); }
+	42% { opacity: 0.1; }
+	49% { opacity: 1; }
+	56% { opacity: 0.1; }
+	63% { opacity: 1; }
+	70% { opacity: 0.1; }
+	77% { opacity: 1; color: var(--foreground); }
+	100% { clip-path: inset(0 0 0 0); opacity: 1; color: var(--muted-foreground); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.dither { animation: none; }
+}
