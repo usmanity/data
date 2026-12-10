@@ -75,8 +75,9 @@ export type SystemsItem = {
 	updated_at: number;
 	machines: {
 		id: string; // slug of the public label, e.g. "linux-workstation"
+		public: boolean; // false: a computer only the private view lists (its label is then its real name)
 		label: string; // e.g. "Linux workstation"
-		kind: "computer" | "phone" | "network";
+		kind: "computer" | "phone" | "network" | "account" | "app" | "vehicle" | "sensor";
 		seen_at: number | null; // unix seconds of the device's last report
 		// Only in the private view: the device's real name and every reading that is not public.
 		extra?: {
@@ -122,8 +123,10 @@ export type HealthItem = {
 	} | null; // private view
 };
 
-// Feeds: data types a computer writes to with a key (`data generate <feed> --source <device>`). Private view only.
-// Each device that writes to a feed is tracked on its own, so readings can be followed per computer over time.
+// Feeds: data types a computer writes to with a key (`data generate <feed> --source <device>`). Everything is private
+// until a device is published (`data publish <feed> --source <device>`); the public summary carries only published
+// devices, each under its public label with one point per day and no hostnames. Each device is tracked on its own, so
+// readings follow one computer; the private view shows all of them.
 export type FeedsItem = {
 	kind: "feeds";
 	id: string;
@@ -132,13 +135,15 @@ export type FeedsItem = {
 	feeds: {
 		slug: string;
 		label: string;
+		public: boolean; // at least one device is published, so the feed is on the public page
 		view: string | null; // a dedicated view for this data type, or null: the page shows its generic tile and says so
 		last_write_at: number | null;
 		devices: {
 			id: string;
-			name: string; // the device's real name (this is the private view)
+			public: boolean; // this device is published (the public page carries only published devices)
+			name: string; // the real name in the private view; the public label on the public page
 			seen_at: number | null;
-			hosts: string[]; // hostnames the device has reported alongside its readings, if any
+			hosts: string[]; // hostnames the device has reported alongside its readings; private view only
 			fields: { field: string; unit: string | null; latest: { value: number; at: number }; points: { ts: number; value: number }[] }[];
 		}[];
 	}[];

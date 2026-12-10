@@ -36,10 +36,31 @@ SMOKE_TOKEN="smoke-$RANDOM-$RANDOM"
 	runSql("DELETE FROM metric_hourly WHERE metric LIKE ?", ["smoke.%"]);
 	runSql("DELETE FROM metric_samples WHERE source = ?", ["iphone"]);
 	// The private view includes card interest, which needs a complete past month to show: give the throwaway database one.
+	// Anything a feed left behind in this throwaway database (the smoke test is the only thing that should be here)
+	runSql("DELETE FROM api_tokens WHERE scopes LIKE ? OR name = ?", ["feed:%", "scratch-extra"]);
+	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR metric LIKE ?", ["email.%", "battery_cycles.%"]);
+	runSql("DELETE FROM metric_hourly WHERE metric LIKE ? OR metric LIKE ?", ["email.%", "battery_cycles.%"]);
+	runSql("DELETE FROM feeds WHERE slug NOT LIKE ?", ["smoke-%"]);
+	runSql("DELETE FROM sources WHERE id IN (?, ?, ?)", ["all-email", "fastmail", "gmail"]);
 	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-%"]);
 	runSql("DELETE FROM feeds WHERE slug LIKE ?", ["smoke-%"]);
 	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR source = ?", ["smoke_%", "smoke-box"]);
 	runSql("DELETE FROM metric_catalog WHERE metric LIKE ?", ["smoke_%"]);
+	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-batt-%"]);
+	runSql("DELETE FROM feeds WHERE slug = ?", ["smoke-batt"]);
+	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR source IN (?, ?)", ["smoke_batt.%", "smoke-laptop", "smoke-laptop-2"]);
+	runSql("DELETE FROM metric_catalog WHERE metric LIKE ?", ["smoke_batt.%"]);
+	runSql("DELETE FROM sources WHERE id IN (?, ?)", ["smoke-laptop", "smoke-laptop-2"]);
+	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-kinds-%"]);
+	runSql("DELETE FROM feeds WHERE slug = ?", ["smoke-kinds"]);
+	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR source LIKE ?", ["smoke_kinds.%", "smoke-k-%"]);
+	runSql("DELETE FROM metric_catalog WHERE metric LIKE ?", ["smoke_kinds.%"]);
+	runSql("DELETE FROM sources WHERE id LIKE ?", ["smoke-k-%"]);
+	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-hist-%"]);
+	runSql("DELETE FROM feeds WHERE slug = ?", ["smoke-hist"]);
+	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR metric = ?", ["smoke_hist.%", "smoke.gone"]);
+	runSql("DELETE FROM metric_hourly WHERE metric LIKE ? OR metric = ?", ["smoke_hist.%", "smoke.gone"]);
+	runSql("DELETE FROM metric_catalog WHERE metric LIKE ? OR metric = ?", ["smoke_hist.%", "smoke.gone"]);
 	runSql("DELETE FROM sources WHERE id = ?", ["smoke-box"]);
 	runSql("DELETE FROM interest_monthly WHERE source = ?", ["smoke"]);
 	runSql("INSERT INTO interest_monthly (month, account, kind, amount_cents, source) VALUES (?, ?, ?, ?, ?)", ["2025-01", "Test Card", "charged", 12345, "smoke"]);
@@ -189,10 +210,70 @@ check "/api/in/smoke-other?key=$OTHER_KEY" 422 '"error":"unknown_data_type"' -X 
 check "$F?key=$FEED_KEY" 200 '"tags":{"host":"smoke-host"}' -X POST -H 'content-type: application/json' -d "{\"cycles\":50,\"host\":\"smoke-host\",\"ts\":$((NOW - 7200))}"
 FEED_PRIVATE=$(curl -s "${EXTRA[@]}" "$BASE/api/summary")
 FEED_PUBLIC=$(curl -s "$BASE/api/summary")
+# fields come out in the order the feed declares them (cycles, then health_pct), not alphabetically
+FIELD_ORDER=$(echo "$FEED_PRIVATE" | jq -r '[.items[] | select(.kind == "feeds") | .feeds[] | select(.slug == "smoke-feed") | .devices[0].fields[].field] | join(" ")')
+[[ $FIELD_ORDER == "cycles health_pct" ]] && echo "ok   feed fields follow the declared order" || { echo "FAIL feed field order: $FIELD_ORDER"; fail=1; }
 for want in '"kind":"feeds"' '"slug":"smoke-feed"' '"name":"Smoke Box"' '"hosts":["smoke-host"]' '"view":null'; do
 	[[ $FEED_PRIVATE == *"$want"* ]] && echo "ok   private view lists the feed: $want" || { echo "FAIL private view lacks $want"; fail=1; }
 done
 [[ $FEED_PUBLIC != *'smoke-feed'* && $FEED_PUBLIC != *'"kind":"feeds"'* && $FEED_PUBLIC != *'smoke_feed'* ]] && echo "ok   public summary has nothing from the feed" || { echo "FAIL public summary shows the feed"; fail=1; }
+
+# Publishing a device of a generic feed: the public page shows it under its public label only, and unpublishing removes it.
+DATA="node --no-warnings packages/hub/scripts/data.mjs"
+$DATA publish smoke-feed --source smoke-box --public-label "Smoke Laptop" >/dev/null
+GEN_PUBLIC=$(curl -s "$BASE/api/summary")
+for want in '"kind":"feeds"' '"name":"Smoke Laptop"' '"slug":"smoke-feed"'; do
+	[[ $GEN_PUBLIC == *"$want"* ]] && echo "ok   published feed device is public: $want" || { echo "FAIL published feed lacks $want"; fail=1; }
+done
+[[ $GEN_PUBLIC != *'Smoke Box'* && $GEN_PUBLIC != *'smoke-host'* && $GEN_PUBLIC != *'smoke-box'* ]] && echo "ok   public feed has no real device name or hostname" || { echo "FAIL public feed leaks the real name or host"; fail=1; }
+$DATA unpublish smoke-feed --source smoke-box >/dev/null
+[[ $(curl -s "$BASE/api/summary") != *'smoke-feed'* ]] && echo "ok   unpublished feed is gone from the public page" || { echo "FAIL unpublished feed is still public"; fail=1; }
+
+# A "history" feed returns one point per day for its whole life, and compaction keeps a feed's old hourly rollups when it drops
+# everyone else's after a year (so an "all time" graph survives).
+HIST_KEY=$($DATA generate smoke-hist --source smoke-box --view history --fields count --json | jq -r .key)
+check "/api/in/smoke-hist?key=$HIST_KEY" 200 '"metric":"smoke_hist.count"' -X POST -H 'content-type: application/json' -d "{\"count\":10,\"ts\":$((NOW - 86400))}"
+check "/api/in/smoke-hist?key=$HIST_KEY" 200 '"metric":"smoke_hist.count"' -X POST -H 'content-type: application/json' -d "{\"count\":12,\"ts\":$NOW}"
+HIST_SUMMARY=$(curl -s "${EXTRA[@]}" "$BASE/api/summary")
+[[ $HIST_SUMMARY == *'"slug":"smoke-hist"'* && $HIST_SUMMARY == *'"view":"history"'* ]] && echo "ok   a history feed carries its view" || { echo "FAIL history feed lacks its view"; fail=1; }
+OLD_HOUR=$(( (NOW - 400 * 86400) / 3600 * 3600 ))
+(cd packages/hub && OLD_HOUR=$OLD_HOUR node --no-warnings --input-type=module -e '
+	import { runSql } from "./scripts/d1.mjs";
+	for (const m of ["smoke_hist.count", "smoke.gone"]) runSql("INSERT OR REPLACE INTO metric_hourly (source, metric, hour_ts, avg, min, max, n) VALUES (?, ?, ?, 5, 5, 5, 1)", ["smoke-box", m, Number(process.env.OLD_HOUR)]);')
+check /api/metrics/compact 200 '"hourly_deleted":' -X POST "${AUTH[@]}"
+S_FEED=$(curl -s "${AUTH[@]}" "$BASE/api/metrics/smoke-box/series?metric=smoke_hist.count&from=$((NOW - 420 * 86400))&bucket=hour")
+S_OTHER=$(curl -s "${AUTH[@]}" "$BASE/api/metrics/smoke-box/series?metric=smoke.gone&from=$((NOW - 420 * 86400))&bucket=hour")
+[[ $S_FEED == *"\"ts\":$OLD_HOUR"* ]] && echo "ok   compaction keeps a feed's year-old hourly rollup" || { echo "FAIL compaction deleted a feed's old history"; fail=1; }
+[[ $S_OTHER != *"\"ts\":$OLD_HOUR"* ]] && echo "ok   compaction still drops other metrics' year-old rollups" || { echo "FAIL compaction no longer drops old rollups"; fail=1; }
+
+# Every kind of source can be created and written to (migration 0012 allows account, app, vehicle and sensor), and a made-up
+# kind is still refused, by the CLI and by the database itself.
+for kind in computer phone network account app vehicle sensor; do
+	K=$($DATA generate smoke-kinds --source "smoke-k-$kind" --kind "$kind" --json 2>&1) || { echo "FAIL could not create a $kind source: $K"; fail=1; continue; }
+	check "/api/in/smoke-kinds?key=$(echo "$K" | jq -r .key)&value=1" 200 "\"device\":\"smoke-k-$kind\""
+done
+$DATA generate smoke-kinds --source smoke-k-bogus --kind bogus >/dev/null 2>&1 && { echo "FAIL the CLI accepted a made-up kind"; fail=1; } || echo "ok   the CLI refuses a made-up kind"
+(cd packages/hub && node --no-warnings --input-type=module -e 'import { runSql } from "./scripts/d1.mjs"; try { runSql("INSERT INTO sources (id, label, public_label, kind) VALUES (?, ?, ?, ?)", ["smoke-k-raw", "x", "x", "bogus"]); process.exit(1); } catch { process.exit(0); }') \
+	&& echo "ok   the database refuses a made-up kind" || { echo "FAIL the database accepted a made-up kind"; fail=1; }
+(cd packages/hub && node --no-warnings --input-type=module -e 'import { runSql } from "./scripts/d1.mjs"; try { runSql("INSERT INTO metric_samples (source, metric, ts, value) VALUES (?, ?, ?, ?)", ["no-such-device", "smoke.fk", 1, 1]); process.exit(1); } catch { process.exit(0); }') \
+	&& echo "ok   a reading for a device that does not exist is still refused (the foreign key survived the rebuild)" || { echo "FAIL the foreign key on metric_samples is gone"; fail=1; }
+
+# A feed that lives in Systems: its readings are part of each computer's row. One computer is published, one is not.
+BATT1_KEY=$($DATA generate smoke-batt --source smoke-laptop --device-label "Real Laptop Name" --view systems --json | jq -r .key)
+BATT2_KEY=$($DATA generate smoke-batt --source smoke-laptop-2 --json | jq -r .key)
+check "/api/in/smoke-batt?key=$BATT1_KEY&value=250&host=a" 200 '"device":"smoke-laptop"'
+check "/api/in/smoke-batt?key=$BATT2_KEY&value=180" 200 '"device":"smoke-laptop-2"'
+$DATA publish smoke-batt --source smoke-laptop --public-label "Smoke Personal" >/dev/null
+SYS_PUBLIC=$(curl -s "$BASE/api/summary")
+SYS_EXTRA=$(curl -s "${EXTRA[@]}" "$BASE/api/summary")
+for want in '"label":"Smoke Personal"' '"metric":"smoke_batt.value","label":"Smoke batt"' '"value":250'; do
+	[[ $SYS_PUBLIC == *"$want"* ]] && echo "ok   public Systems has $want" || { echo "FAIL public Systems lacks $want"; fail=1; }
+done
+[[ $SYS_PUBLIC != *'smoke-laptop-2'* && $SYS_PUBLIC != *'Real Laptop Name'* && $SYS_PUBLIC != *'"value":180'* ]] && echo "ok   public Systems leaves out the unpublished laptop and real names" || { echo "FAIL public Systems leaks the other laptop"; fail=1; }
+for want in '"label":"Smoke Personal"' '"label":"smoke-laptop-2"' '"public":false' '"value":180' '"name":"Real Laptop Name"'; do
+	[[ $SYS_EXTRA == *"$want"* ]] && echo "ok   private view Systems has $want" || { echo "FAIL private view Systems lacks $want"; fail=1; }
+done
+[[ $SYS_EXTRA != *'"slug":"smoke-batt"'* && $SYS_PUBLIC != *'"slug":"smoke-batt"'* ]] && echo "ok   a Systems feed is not also a generic Feeds tile" || { echo "FAIL Systems feed shows as a generic tile"; fail=1; }
 
 if [[ $fail -ne 0 ]]; then
 	echo "--- dev server log ---"

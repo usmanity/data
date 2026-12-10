@@ -14,7 +14,8 @@ data generate battery-cycles --source work-laptop        # a second computer get
 - `--fields cycles,health_pct:%` declares the numeric fields (and an optional unit). Then only those are stored.
   Without `--fields`, the feed **learns** its numeric fields from what is sent (up to 30).
 - `--label "Battery cycles"` names it on the page. `--device-label "Work MacBook"` names a new device.
-  `--kind computer|phone|network` sets what a new device is.
+  `--kind computer|phone|network|account|app|vehicle|sensor` sets what a new device is (an email account is an `account`, a
+  bikes tracker an `app`, a car a `vehicle`).
 - `--out FILE` writes the full URL and key to a private file (mode 600) and prints the key masked.
   Without it the key is printed **once**. `--rotate` replaces a device's key; `--json` prints machine-readable output.
 - `data list` shows feeds, fields, keys, when each key was last used, and the hostnames each has reported.

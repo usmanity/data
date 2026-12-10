@@ -16,9 +16,9 @@
 	--muted-foreground: #666;
 	--border: #ddd;
 	--input: #ddd;
-	--ring: #999;
-	--up: #1a7f37;
-	--down: #cf222e;
+	--ring: #6b6b6b;
+	--up: #176f31;
+	--down: #b91c28;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -40,6 +40,9 @@
 }
 
 @theme inline {
+	/* Small text is 13px, not 12: metadata is read on a phone. */
+	--text-xs: 0.8125rem;
+	--text-xs--line-height: 1.3;
 	/* Labels and headings are Inter; figures, dates and readings are Iosevka (App.tsx: `font-mono tracking-wide`,
 	   since Iosevka is narrow by design). */
 	--font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -69,6 +72,17 @@
 	}
 	body {
 		@apply bg-background text-foreground font-sans;
+	}
+	p {
+		text-wrap: pretty;
+	}
+	/* Everything focusable shows where focus is, charts included (they take Tab for arrow-key reading). */
+	:focus-visible,
+	.recharts-wrapper:focus-visible,
+	.recharts-surface:focus-visible {
+		outline: 2px solid var(--foreground) !important;
+		outline-offset: 2px;
+		border-radius: 0.5rem;
 	}
 }
 

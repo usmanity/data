@@ -144,10 +144,11 @@ summary.get("/", async (c) => {
 			kind: "systems",
 			id: "systems",
 			label: "Systems",
-			updated_at: Math.max(...sources.flatMap((s) => s.metrics.map((m) => m.ts))),
+			updated_at: Math.max(0, ...sources.flatMap((s) => s.metrics.map((m) => m.ts))),
 			machines: sources.map((s) => ({
 				id: s.public_label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
 				label: s.public_label,
+				public: s.public,
 				kind: s.kind,
 				seen_at: s.seen_at,
 				...(s.extra ? { extra: s.extra } : {}),
@@ -177,18 +178,17 @@ summary.get("/", async (c) => {
 			screen: health.screen,
 		});
 	}
-	// Feeds written by remote computers: the private view only, since a feed is private until its metrics are made public.
-	if (extra) {
-		const feeds = await feedsSummary().catch(() => []);
-		if (feeds.length) {
-			items.push({
-				kind: "feeds",
-				id: "feeds",
-				label: "Feeds",
-				updated_at: Math.max(0, ...feeds.map((f) => f.last_write_at ?? 0)),
-				feeds,
-			});
-		}
+	// Feeds written by remote computers: the published ones for everyone (devices under their public labels, a daily line),
+	// every feed with real names and hostnames for the private view.
+	const feeds = await feedsSummary(extra).catch(() => []);
+	if (feeds.length) {
+		items.push({
+			kind: "feeds",
+			id: "feeds",
+			label: "Feeds",
+			updated_at: Math.max(0, ...feeds.map((f) => f.last_write_at ?? 0)),
+			feeds,
+		});
 	}
 	if (extra) c.header("cache-control", "no-store, private");
 	return c.json({ items, generated_at: new Date().toISOString(), ...(extra ? { extra: true } : {}) } satisfies Summary);

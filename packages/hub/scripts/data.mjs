@@ -6,6 +6,13 @@
 //                        [--device-label "Work MacBook"] [--rotate] [--out file] [--json]
 //   data list
 //   data revoke <feed> [--source <device>]
+//   data view <feed> <systems|history|none>               where the data type shows: systems = as readings in each computer's
+//                                                 Systems row; none = the generic Feeds tile
+//   data publish <feed> --source <device> [--public-label "Personal laptop"]
+//   data unpublish <feed> [--source <device>]
+//
+// Everything is private until a device is published. The public page shows only published devices, under their public
+// label (never the real name or hostname); the private view (?extra) shows every device.
 //
 // A key is bound to ONE device: whatever a key writes is stored as that device, so you can tell for sure which computer
 // a reading came from. Make one key per computer. Without --fields the feed learns its numeric fields from what the
@@ -16,6 +23,8 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { localDatabaseFile } from "./d1.mjs";
 
+// What a source (device) can be; the same list is the CHECK on sources.kind (migration 0012).
+const KINDS = ["computer", "phone", "network", "account", "app", "vehicle", "sensor"];
 const BASE = (process.env.DATA_INGEST_BASE ?? "https://abbey.usmanity.com/data/api/in").replace(/\/$/, "");
 const [command, ...rest] = process.argv.slice(2);
 const flags = {};
@@ -38,10 +47,13 @@ const titleCase = (slug) => slug.replace(/-/g, " ").replace(/^./, (c) => c.toUpp
 const mask = (key) => `${key.slice(0, 7)}…${key.slice(-3)}`;
 
 const help = () => console.log(`usage:
-  data generate <feed> --source <device> [--label TEXT] [--fields a,b:unit] [--kind computer|phone|network]
-                       [--device-label TEXT] [--rotate] [--out FILE] [--json]
+  data generate <feed> --source <device> [--label TEXT] [--fields a,b:unit] [--kind computer|phone|network|account|app|vehicle|sensor]
+                       [--device-label TEXT] [--view systems] [--rotate] [--out FILE] [--json]
   data list
-  data revoke <feed> [--source <device>]`);
+  data revoke <feed> [--source <device>]
+  data view <feed> <systems|history|none>
+  data publish <feed> --source <device> [--public-label TEXT]
+  data unpublish <feed> [--source <device>]`);
 
 if (!command || command === "help" || flags.help) { help(); process.exit(command ? 0 : 1); }
 const db = new DatabaseSync(localDatabaseFile());
@@ -73,7 +85,7 @@ if (command === "generate") {
 		const notes = [];
 		if (!db.prepare("SELECT 1 FROM sources WHERE id = ?").get(device)) {
 			const kind = flags.kind ?? "computer";
-			if (!["computer", "phone", "network"].includes(kind)) die(`--kind must be computer, phone or network`);
+			if (!KINDS.includes(kind)) die(`--kind must be one of: ${KINDS.join(", ")}`);
 			// public_label stays generic: a device only ever appears publicly under it, and only if its metrics are made public.
 			db.prepare("INSERT INTO sources (id, label, public_label, kind, public) VALUES (?, ?, ?, ?, 0)")
 				.run(device, typeof flags["device-label"] === "string" ? flags["device-label"] : device, titleCase(kind), kind);
@@ -81,8 +93,9 @@ if (command === "generate") {
 		}
 		const existing = db.prepare("SELECT slug FROM feeds WHERE slug = ?").get(slug);
 		if (!existing) {
-			db.prepare("INSERT INTO feeds (slug, label, prefix, strict, fields) VALUES (?, ?, ?, ?, ?)")
-				.run(slug, typeof flags.label === "string" ? flags.label : titleCase(slug), slug.replace(/-/g, "_"), declared ? 1 : 0, JSON.stringify(declared ?? {}));
+			if (flags.view && !["systems", "history"].includes(flags.view)) die(`--view must be "systems" or "history" (or leave it out for the generic tile)`);
+			db.prepare("INSERT INTO feeds (slug, label, prefix, strict, fields, view) VALUES (?, ?, ?, ?, ?, ?)")
+				.run(slug, typeof flags.label === "string" ? flags.label : titleCase(slug), slug.replace(/-/g, "_"), declared ? 1 : 0, JSON.stringify(declared ?? {}), typeof flags.view === "string" ? flags.view : null);
 			notes.push(`created data type "${slug}"${declared ? ` with fields: ${Object.keys(declared).join(", ")}` : " (it will learn its fields from the first writes)"}`);
 		} else if (declared) {
 			notes.push(`data type "${slug}" already exists; --fields ignored`);
@@ -136,7 +149,8 @@ Key in a header instead of the URL (URLs end up in logs):
 	const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "never");
 	for (const f of feeds) {
 		console.log(`${f.slug}  "${f.label}"  ${f.strict ? "declared fields only" : "learns fields"}  last write: ${when(f.last_write_at)}`);
-		console.log(`  fields: ${Object.keys(JSON.parse(f.fields)).join(", ") || "(none yet)"}   view: ${f.view ?? "generic (private view only)"}`);
+		const pub = JSON.parse(db.prepare("SELECT public_devices FROM feeds WHERE slug = ?").get(f.slug).public_devices || "[]");
+		console.log(`  fields: ${Object.keys(JSON.parse(f.fields)).join(", ") || "(none yet)"}   view: ${f.view ?? "generic Feeds tile"}   published devices: ${pub.join(", ") || "none (private)"}`);
 		const keys = db.prepare("SELECT name, scopes, last_used_at, revoked_at FROM api_tokens WHERE scopes LIKE ? AND name NOT LIKE '%.revoked.%' ORDER BY id").all(`feed:${f.slug}:%`);
 		if (!keys.length) console.log("  (no keys)");
 		for (const k of keys) {
@@ -144,7 +158,7 @@ Key in a header instead of the URL (URLs end up in logs):
 			const hosts = db.prepare("SELECT json_extract(tags, '$.host') AS host, COUNT(*) AS n FROM metric_samples WHERE source = ? AND metric LIKE ? AND json_extract(tags, '$.host') IS NOT NULL GROUP BY host")
 				.all(device, `${f.prefix}.%`);
 			const warn = hosts.length > 1 ? `   !! reported from ${hosts.length} different hostnames: this key may be on more than one computer` : "";
-			console.log(`  device ${device.padEnd(14)} key last used: ${when(k.last_used_at)}${k.revoked_at ? "  REVOKED" : ""}${hosts.length ? `   hosts seen: ${hosts.map((h) => h.host).join(", ")}` : ""}${warn}`);
+			console.log(`  device ${device.padEnd(14)} ${pub.includes(device) ? "PUBLIC " : "private"}  key last used: ${when(k.last_used_at)}${k.revoked_at ? "  REVOKED" : ""}${hosts.length ? `   hosts seen: ${hosts.map((h) => h.host).join(", ")}` : ""}${warn}`);
 		}
 	}
 } else if (command === "revoke") {
@@ -156,6 +170,58 @@ Key in a header instead of the URL (URLs end up in logs):
 	if (!rows.length) die(`no live keys for "${slug}"${flags.source ? ` on "${flags.source}"` : ""}`);
 	for (const r of rows) db.prepare("UPDATE api_tokens SET revoked_at = unixepoch(), name = name || '.revoked.' || unixepoch() WHERE id = ?").run(r.id);
 	console.log(`revoked ${rows.length} key(s) for "${slug}". The data already stored is kept.`);
+} else if (command === "view") {
+	const slug = slugOf(positional[0] ?? "");
+	const view = positional[1];
+	if (!slug || !["systems", "history", "none"].includes(view ?? "")) die("usage: data view <feed> <systems|history|none>");
+	if (!db.prepare("SELECT 1 FROM feeds WHERE slug = ?").get(slug)) die(`no data type "${slug}"`);
+	db.prepare("UPDATE feeds SET view = ? WHERE slug = ?").run(view === "none" ? null : view, slug);
+	console.log(view === "systems"
+		? `"${slug}" now shows as readings in each computer's Systems row (no generic Feeds tile).`
+		: view === "history"
+		? `"${slug}" now shows as a headline per device with a range graph (7 days, 3 months, all time); its history is kept forever.`
+		: `"${slug}" now shows as the generic Feeds tile.`);
+} else if (command === "publish" || command === "unpublish") {
+	const slug = slugOf(positional[0] ?? "");
+	const feed = slug && db.prepare("SELECT slug, label, prefix, fields, view, public_devices FROM feeds WHERE slug = ?").get(slug);
+	if (!feed) die(`no data type "${slug}"`);
+	const device = flags.source && flags.source !== true ? slugOf(flags.source) : null;
+	let list = JSON.parse(feed.public_devices || "[]");
+	if (command === "publish") {
+		if (!device) die("usage: data publish <feed> --source <device> [--public-label TEXT]");
+		if (!db.prepare("SELECT 1 FROM sources WHERE id = ?").get(device)) die(`no device "${device}"`);
+		if (!list.includes(device)) list.push(device);
+	} else {
+		list = device ? list.filter((d) => d !== device) : [];
+	}
+	db.exec("BEGIN");
+	db.prepare("UPDATE feeds SET public_devices = ? WHERE slug = ?").run(JSON.stringify(list), slug);
+	const fields = Object.keys(JSON.parse(feed.fields));
+	if (feed.view === "systems") {
+		// In Systems the readings are ordinary public metrics of a public device: the metric's catalog row says which
+		// readings show, and the device must be public. (The catalog flag is per metric, so a device that is NOT public
+		// stays out of the public page whatever the metric says.)
+		const anyPublic = list.length > 0;
+		for (const f of fields) {
+			const metric = `${feed.prefix}.${f}`;
+			const label = f === "value" ? feed.label : `${feed.label} · ${f.replace(/_/g, " ")}`;
+			db.prepare("INSERT INTO metric_catalog (metric, label, unit, public) VALUES (?, ?, ?, ?) ON CONFLICT (metric) DO UPDATE SET label = excluded.label, public = excluded.public")
+				.run(metric, label, JSON.parse(feed.fields)[f]?.unit ?? null, anyPublic ? 1 : 0);
+		}
+		if (command === "publish") {
+			db.prepare("UPDATE sources SET public = 1 WHERE id = ?").run(device);
+			if (typeof flags["public-label"] === "string") db.prepare("UPDATE sources SET public_label = ? WHERE id = ?").run(flags["public-label"], device);
+		}
+	} else if (command === "publish" && typeof flags["public-label"] === "string") {
+		db.prepare("UPDATE sources SET public_label = ? WHERE id = ?").run(flags["public-label"], device);
+	}
+	db.exec("COMMIT");
+	const where = feed.view === "systems" ? "in the public Systems card" : "as a public Feeds tile";
+	const pl = db.prepare("SELECT public_label FROM sources WHERE id = ?").get(device ?? "");
+	console.log(command === "publish"
+		? `"${slug}" from device "${device}" is public ${where}, shown as "${pl?.public_label}". The page lists a device once it has a reading.`
+		: `${device ? `device "${device}"` : "all devices"} of "${slug}" ${device ? "is" : "are"} private again.`);
+	if (command === "publish" && fields.length === 0) console.log("(The feed has no fields yet: a reading sent later is made public automatically for a published device.)");
 } else {
 	die(`unknown command "${command}". Try: data help`);
 }

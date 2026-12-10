@@ -32,7 +32,7 @@ const FIELD = /^[a-z][a-z0-9_]{0,29}$/;
 const SCOPE = /^feed:([a-z0-9-]+):([a-z][a-z0-9-]*)$/;
 
 type Rejection = { field: string; reason: string };
-type FeedRow = { slug: string; label: string; prefix: string; strict: number; fields: string; view: string | null };
+type FeedRow = { slug: string; label: string; prefix: string; strict: number; fields: string; view: string | null; public_devices?: string };
 
 export const ingest = new Hono();
 
@@ -69,7 +69,7 @@ ingest.all("/:feed", async (c) => {
 	const device = match[2];
 
 	// 2. The data type, and the device, must exist. The key is valid here, so a helpful answer is safe.
-	const feed = await db().prepare("SELECT slug, label, prefix, strict, fields, view FROM feeds WHERE slug = ?")
+	const feed = await db().prepare("SELECT slug, label, prefix, strict, fields, view, public_devices FROM feeds WHERE slug = ?")
 		.bind(slug)
 		.first<FeedRow>();
 	if (!feed) {
@@ -88,7 +88,8 @@ ingest.all("/:feed", async (c) => {
 	for (const [k, v] of new URL(c.req.url).searchParams) if (k !== "key") query[k] = v;
 	let body: unknown;
 	if (c.req.method !== "GET") {
-		const text = await c.req.text();
+		const text = await c.req.text().catch(() => null);
+		if (text === null) return c.json({ error: "bad_body", message: "the body could not be read (too large, or the connection dropped)" }, 400);
 		if (text.length > MAX_BODY_BYTES) return c.json({ error: "too_large", message: `body is over ${MAX_BODY_BYTES} bytes` }, 413);
 		if (text.trim()) {
 			if ((c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded")) {
@@ -193,10 +194,13 @@ ingest.all("/:feed", async (c) => {
 
 	// 5. Store. Same (device, metric, ts) overwrites, so a retried request never duplicates.
 	const d = db();
+	// A feed shown in Systems makes a new metric public from the start when this device is published, so a field the
+	// feed learns later doesn't need a second step. Otherwise it is private until someone publishes it.
+	const publishedHere = feed.view === "systems" && (JSON.parse(feed.public_devices || "[]") as string[]).includes(device);
 	await d.batch([
 		...[...new Map(readings.map((r) => [r.metric, r])).values()].map((r) =>
-			d.prepare("INSERT OR IGNORE INTO metric_catalog (metric, label, unit) VALUES (?, ?, ?)")
-				.bind(r.metric, `${feed.label} · ${r.field.replace(/_/g, " ")}`, fields[r.field]?.unit ?? null)
+			d.prepare("INSERT OR IGNORE INTO metric_catalog (metric, label, unit, public) VALUES (?, ?, ?, ?)")
+				.bind(r.metric, r.field === "value" ? feed.label : `${feed.label} · ${r.field.replace(/_/g, " ")}`, fields[r.field]?.unit ?? null, publishedHere ? 1 : 0)
 		),
 		...readings.map((r) =>
 			d.prepare(
@@ -227,27 +231,43 @@ ingest.all("/:feed", async (c) => {
 export type FeedSummary = {
 	slug: string;
 	label: string;
+	public: boolean; // at least one device is published, so the feed is on the public page
 	view: string | null;
 	last_write_at: number | null;
 	devices: {
 		id: string;
-		name: string;
+		public: boolean; // this device is published
+		name: string; // the device's real name in the private view, its public_label on the public page
 		seen_at: number | null; // when this device last wrote to the feed
-		hosts: string[]; // the hostnames it has reported, if it sends one
+		hosts: string[]; // hostnames reported alongside readings; private view only
 		fields: { field: string; unit: string | null; latest: { value: number; at: number }; points: { ts: number; value: number }[] }[];
 	}[];
 };
 
-// For the private view of the page: every feed, with each device's latest value and last 30 days per field.
-export async function feedsSummary(): Promise<FeedSummary[]> {
+// Days for the public daily line are the owner's, like step totals.
+const FEED_TZ = "America/Los_Angeles";
+const feedDay = new Intl.DateTimeFormat("en-CA", { timeZone: FEED_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+
+// Feeds for the page. Public (extra = false): only the published devices of each feed, under their public_label, with no
+// hostnames, and the line is one point per day (the day's last value) over 90 days, never hourly detail; a device with no
+// readings yet and a feed with no published devices are left out. Private view (extra = true): every feed and every
+// device (published or not), real names, hostnames, and 30 days of every point.
+export async function feedsSummary(extra: boolean): Promise<FeedSummary[]> {
 	const d = db();
-	const { results: feeds } = await d.prepare("SELECT slug, label, prefix, fields, view, last_write_at FROM feeds ORDER BY created_at")
-		.all<FeedRow & { last_write_at: number | null }>();
+	const { results: feeds } = await d.prepare(
+		`SELECT slug, label, prefix, fields, view, public_devices, last_write_at FROM feeds
+		 WHERE COALESCE(view, '') != 'systems' ${extra ? "" : "AND public_devices != '[]'"} ORDER BY created_at`,
+	).all<FeedRow & { public_devices: string; last_write_at: number | null }>();
 	if (feeds.length === 0) return [];
-	const since = now() - 30 * 24 * 3600;
+	const defaultSince = now() - (extra ? 30 : 90) * 24 * 3600;
+	const { results: names } = await d.prepare("SELECT id, label, public_label FROM sources").all<{ id: string; label: string; public_label: string }>();
+	const nameOf = new Map(names.map((n) => [n.id, extra ? n.label : n.public_label]));
 	const out: FeedSummary[] = [];
 	for (const f of feeds) {
 		const like = `${f.prefix}.%`;
+		// A "history" feed (a daily count you want to watch over years) returns its whole life, one point per day.
+		const isHistory = f.view === "history";
+		const since = isHistory ? 0 : defaultSince;
 		const [pts, keys, hosts] = await d.batch<Record<string, unknown>>([
 			d.prepare(
 				`SELECT source, metric, ts, value FROM (
@@ -274,30 +294,49 @@ export async function feedsSummary(): Promise<FeedSummary[]> {
 			const m = k.scopes.split(" ").map((s) => s.match(SCOPE)).find((x) => x && x[1] === f.slug);
 			if (m && !byDevice.has(m[2])) byDevice.set(m[2], new Map());
 		}
-		const { results: names } = await d.prepare("SELECT id, label FROM sources").all<{ id: string; label: string }>();
-		const nameOf = new Map(names.map((n) => [n.id, n.label]));
 		const hostsOf = new Map<string, string[]>();
-		for (const h of hosts.results as { source: string; host: string }[]) hostsOf.set(h.source, [...(hostsOf.get(h.source) ?? []), h.host]);
-		out.push({
-			slug: f.slug,
-			label: f.label,
-			view: f.view,
-			last_write_at: f.last_write_at,
-			devices: [...byDevice.entries()].map(([id, fieldMap]) => {
-				const fieldList = [...fieldMap.entries()].map(([field, points]) => ({
-					field,
-					unit: units[field]?.unit ?? null,
-					latest: { value: points.at(-1)!.value, at: points.at(-1)!.ts },
-					points: points.length > 300 ? points.filter((_, i) => i % Math.ceil(points.length / 300) === 0) : points,
-				}));
+		if (extra) for (const h of hosts.results as { source: string; host: string }[]) hostsOf.set(h.source, [...(hostsOf.get(h.source) ?? []), h.host]);
+		const published = new Set<string>(JSON.parse(f.public_devices || "[]"));
+		let publicIndex = 0;
+		const devices = [...byDevice.entries()]
+			.filter(([id, fieldMap]) => extra || (published.has(id) && fieldMap.size > 0))
+			.map(([id, fieldMap]) => {
+				// the page gets a stable but meaningless id for a public device, never the real internal one
+				const outId = extra ? id : `device-${++publicIndex}`;
+				const fieldList = [...fieldMap.entries()].map(([field, points]) => {
+					let line = points;
+					if (!extra || isHistory) {
+						// the day's last value: a public line has no more detail than one point a day, and a history feed IS one a day
+						const perDay = new Map<string, { ts: number; value: number }>();
+						for (const p of points) perDay.set(feedDay.format(new Date(p.ts * 1000)), p);
+						line = [...perDay.values()].slice(-4000); // about eleven years of days
+					} else if (points.length > 300) {
+						line = points.filter((_, i) => i % Math.ceil(points.length / 300) === 0);
+					}
+					return { field, unit: units[field]?.unit ?? null, latest: { value: points.at(-1)!.value, at: points.at(-1)!.ts }, points: line };
+				});
+				// fields appear in the order the feed declares them (total before inbox, say); any learned later come after
+				const declaredOrder = Object.keys(units);
+				const rank = (f: string) => (declaredOrder.includes(f) ? declaredOrder.indexOf(f) : declaredOrder.length);
+				fieldList.sort((a, b) => rank(a.field) - rank(b.field) || a.field.localeCompare(b.field));
 				return {
-					id,
+					id: outId,
+					public: published.has(id),
 					name: nameOf.get(id) ?? id,
 					seen_at: fieldList.length ? Math.max(...fieldList.map((x) => x.latest.at)) : null,
 					hosts: hostsOf.get(id) ?? [],
 					fields: fieldList,
 				};
-			}),
+			});
+		if (devices.length === 0) continue;
+		devices.sort((a, b) => a.name.localeCompare(b.name)); // a stable order: "All accounts" comes before "Fastmail"
+		out.push({
+			slug: f.slug,
+			label: f.label,
+			public: devices.some((dev) => dev.public),
+			view: f.view,
+			last_write_at: f.last_write_at,
+			devices,
 		});
 	}
 	return out;

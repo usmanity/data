@@ -8,10 +8,10 @@ import type { ActivityItem, FeedsItem, HealthItem, InterestItem, MoneyItem, Summ
 // via `font-mono`, with `tracking-wide` because Iosevka is narrow.
 const data = "font-mono tracking-wide";
 
-// -123000 → "-123K"
+// -123000 → "−$123K"
 function thousands(dollars: number): string {
 	const k = Math.round(dollars / 1000);
-	return `${k < 0 ? "−" : ""}${Math.abs(k).toLocaleString("en-US")}K`;
+	return `${k < 0 ? "−" : ""}$${Math.abs(k).toLocaleString("en-US")}K`;
 }
 
 // -1000 → "−$1K", 2000 → "+$2K"
@@ -47,13 +47,29 @@ function dayLabel(seconds: number): string {
 	});
 }
 
-// 1794786650 → "3 min ago"
-function ago(seconds: number): string {
-	const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
-	if (s < 90) return "just now";
-	if (s < 5400) return `${Math.round(s / 60)} min ago`;
-	if (s < 129600) return `${Math.round(s / 3600)} h ago`;
-	return `${Math.round(s / 86400)} d ago`;
+// One freshness scheme for the whole page: "Updated 3 min ago" while a reading is under two days old, then its date.
+function stampText(seconds: number, now = Date.now() / 1000): string {
+	const s = Math.max(0, Math.round(now - seconds));
+	if (s < 90) return "Updated just now";
+	if (s < 5400) return `Updated ${Math.round(s / 60)} min ago`;
+	if (s < 172800) return `Updated ${Math.round(s / 3600)} h ago`;
+	return `Updated ${dayLabel(seconds)}`;
+}
+// A tile whose newest reading is older than this is drawn as an outline instead of a filled tile.
+const STALE_SECONDS = 21 * 86400;
+
+// The page keeps its own clock (every 30 s) so an "ago" never freezes while the tab stays open.
+function useNow(everyMs = 30000): number {
+	const [now, setNow] = useState(() => Date.now() / 1000);
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now() / 1000), everyMs);
+		return () => clearInterval(timer);
+	}, [everyMs]);
+	return now;
+}
+function Stamp({ at, className }: { at: number; className?: string }) {
+	const now = useNow();
+	return <p className={cn(data, "text-xs text-muted-foreground", className)}>{stampText(at, now)}</p>;
 }
 
 type Direction = "up" | "down" | "flat";
@@ -65,11 +81,11 @@ const directionPill: Record<Direction, string> = {
 	flat: "bg-foreground/5 text-muted-foreground",
 };
 
-// A page section: a small uppercase heading over its content.
+// A page section: a heading over its content.
 function Section({ title, children }: { title: string; children: ReactNode }) {
 	return (
 		<section aria-label={title}>
-			<h2 className="mb-4 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-muted-foreground">{title}</h2>
+<h2 className="mb-4 text-lg font-semibold tracking-tight">{title}</h2>
 			{children}
 		</section>
 	);
@@ -90,7 +106,8 @@ function Tile({
 	label: string;
 	grow?: number;
 	updated?: number;
-	note?: string;
+	// A timestamp (unix seconds) shows as a freshness stamp; text shows as it is.
+	note?: number | string;
 	dashed?: boolean;
 	className?: string;
 	children: ReactNode;
@@ -99,18 +116,42 @@ function Tile({
 		<article
 			aria-label={label}
 			style={{ flex: `${grow} 1 ${grow > 1 ? "30rem" : "17rem"}` }}
-			className={cn("flex min-w-0 flex-col rounded-3xl bg-muted p-6 sm:p-7", dashed && "border border-dashed border-border", className)}
+			className={cn(
+				"flex min-w-0 flex-col rounded-2xl p-5 sm:rounded-3xl sm:p-7",
+				// A reading weeks old stops posing as live: the fill goes, an outline stays.
+				updated && Date.now() / 1000 - updated > STALE_SECONDS ? "border border-border" : "bg-muted",
+				dashed && "border border-dashed border-border",
+				className,
+			)}
 		>
 			<div className="flex flex-wrap items-baseline justify-between gap-x-4">
-				<h3 className="text-[0.8125rem] font-medium text-muted-foreground">{label}</h3>
-				{note ? (
+				<h3 className="text-[0.9375rem] font-medium text-muted-foreground">{label}</h3>
+{typeof note === "string" ? (
 					<p className={cn(data, "text-xs text-muted-foreground")}>{note}</p>
+				) : note ? (
+					<Stamp at={note} />
 				) : updated ? (
-					<p className={cn(data, "text-xs text-muted-foreground")}>Updated {dayLabel(updated)}</p>
+					<Stamp at={updated} />
 				) : null}
 			</div>
 			{children}
 		</article>
+	);
+}
+
+function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+	return (
+		<button
+			type="button"
+			aria-pressed={active}
+			onClick={onClick}
+			className={cn(
+				"min-h-9 rounded-full px-3.5 text-[0.8125rem] sm:min-h-8",
+				active ? "bg-foreground font-medium text-background" : "bg-background text-muted-foreground hover:text-foreground",
+			)}
+		>
+			{children}
+		</button>
 	);
 }
 
@@ -130,6 +171,10 @@ function TrendLine({
 	labelOf = monthLabel,
 	domain,
 	color,
+	name = "Value",
+	wrapClassName,
+	edges = true,
+	edgeOf,
 }: {
 	points: { month: string; value: number }[];
 	goodWhen?: "up" | "down";
@@ -144,17 +189,33 @@ function TrendLine({
 	color?: string;
 	// A fixed value range instead of fitting the data (support is always 0-100).
 	domain?: [number, number];
+	// What the chart plots: it names the series for screen readers and the tooltip.
+	name?: string;
+	// Layout classes for the chart's wrapper (the other classes size the chart itself).
+	wrapClassName?: string;
+	// Start and end of the span under the graph, so a reader knows what time it covers.
+	edges?: boolean;
+	edgeOf?: (key: string) => string;
 }) {
 	if (points.length < 2) return null;
-	const delta = points.at(-1)!.value - points[0].value;
+	const first = points[0];
+	const last = points.at(-1)!;
+	const values = points.map((p) => p.value);
+	const edgeLabel = edgeOf ?? labelOf;
+	const delta = last.value - first.value;
 	const trend = directionOf(goodWhen === "up" ? delta : -delta);
 	const config = {
 		value: {
-			label: "Value",
+			label: name,
 			color: color ?? (trend === "up" ? "var(--up)" : trend === "down" ? "var(--down)" : "var(--muted-foreground)"),
 		},
 	} satisfies ChartConfig;
 	return (
+		<div role="group" aria-label={name} className={cn("min-w-0", wrapClassName)}>
+		<p className="sr-only">
+			{name}: {format(first.value)} on {labelOf(first.month)}, now {format(last.value)} on {labelOf(last.month)}; lowest{" "}
+			{format(Math.min(...values))}, highest {format(Math.max(...values))}.
+		</p>
 		<ChartContainer config={config} className={cn("block aspect-auto w-full min-w-0", className)}>
 			<AreaChart data={points} margin={{ top: zero ? 22 : 8, right: 0, bottom: 0, left: 0 }} accessibilityLayer>
 				<XAxis dataKey="month" hide />
@@ -203,6 +264,13 @@ function TrendLine({
 				/>
 			</AreaChart>
 		</ChartContainer>
+		{edges && (
+			<div className={cn(data, "mt-1.5 flex justify-between gap-3 text-xs text-muted-foreground")} aria-hidden>
+				<span>{edgeLabel(first.month)}</span>
+				<span>{edgeLabel(last.month)}</span>
+			</div>
+		)}
+		</div>
 	);
 }
 
@@ -219,7 +287,7 @@ function Money({ item }: { item: MoneyItem }) {
 	const perMonth = (n: number | null | undefined, months: number) =>
 		n === null || n === undefined ? null : (
 			<Pill key={months} direction={directionOf(n)}>
-				{signedDollars(n)} · last {months} mo
+				{signedDollars(n)}/mo · {months}-mo avg
 			</Pill>
 		);
 	const averages = [perMonth(item.avg_change_3m, 3), perMonth(item.avg_change_6m, 6)].filter(Boolean);
@@ -247,7 +315,7 @@ function Money({ item }: { item: MoneyItem }) {
 					{/* Its own area: the average monthly change. */}
 					{averages.length > 0 && (
 						<div className="mt-4 border-t border-border pt-4">
-							<p className="mb-2 text-xs text-muted-foreground">Average change per month</p>
+<p className="mb-2 text-xs text-muted-foreground">Average monthly change</p>
 							<div className="flex flex-wrap gap-2">{averages}</div>
 						</div>
 					)}
@@ -266,7 +334,7 @@ function Money({ item }: { item: MoneyItem }) {
 						</div>
 					)}
 				</div>
-				{item.history && <TrendLine points={item.history} zero className="h-44 min-w-0 @2xl:h-60 @2xl:flex-1" />}
+{item.history && <TrendLine points={item.history} zero name="Net worth" wrapClassName="@2xl:flex-1" className="h-44 @2xl:h-60" />}
 			</div>
 		</Tile>
 	);
@@ -292,7 +360,7 @@ function Interest({ item }: { item: InterestItem }) {
 				)}
 				{item.loans_estimated !== null && <div>loans ~{dollars(item.loans_estimated)}/mo</div>}
 			</dl>
-			{item.history && <TrendLine points={item.history} goodWhen="down" format={(v) => dollars(v)} className="mt-6 h-20" />}
+{item.history && <TrendLine points={item.history} goodWhen="down" format={(v) => dollars(v)} name="Card interest" className="mt-6 h-20" />}
 		</Tile>
 	);
 }
@@ -305,14 +373,23 @@ function Activity({ item }: { item: ActivityItem }) {
 	return (
 		<>
 			{entries.map((e) => (
-				<Tile key={e.title} label={e.kind ? e.kind.charAt(0).toUpperCase() + e.kind.slice(1) : item.label}>
-					<p className="mt-5 text-3xl leading-tight font-bold tracking-tight">{e.title}</p>
-					{e.subtitle && <p className="mt-1 text-sm text-muted-foreground">{e.subtitle}</p>}
-					{e.detail && <p className={cn(data, "mt-6 text-4xl leading-none font-medium")}>{e.detail}</p>}
-					<div className={cn(data, "mt-4 flex flex-wrap justify-between gap-x-4 text-xs text-muted-foreground")}>
-						{e.logged_at && <p>Logged {dayLabel(e.logged_at)}</p>}
-						{e.since && <p>Since {monthLabel(new Date(e.since * 1000).toISOString().slice(0, 7))}</p>}
+				<Tile
+					key={e.title}
+					label={e.kind ? e.kind.charAt(0).toUpperCase() + e.kind.slice(1) : item.label}
+					updated={e.logged_at ?? undefined}
+				>
+					<div className="mt-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3 sm:mt-5 sm:block">
+						<div>
+							<p className="text-2xl leading-tight font-bold tracking-tight sm:text-3xl">{e.title}</p>
+							{e.subtitle && <p className="mt-1 text-sm text-muted-foreground">{e.subtitle}</p>}
+						</div>
+						{e.detail && <p className={cn(data, "text-3xl leading-none font-medium sm:mt-6 sm:text-4xl")}>{e.detail}</p>}
 					</div>
+					{e.since && (
+						<p className={cn(data, "mt-3 text-xs text-muted-foreground sm:mt-4")}>
+							Tracked since {monthLabel(new Date(e.since * 1000).toISOString().slice(0, 7))}
+						</p>
+					)}
 				</Tile>
 			))}
 		</>
@@ -355,14 +432,23 @@ function Systems({ item }: { item: SystemsItem }) {
 	return (
 		<Section title={item.label}>
 			<div className="border-t border-border">
-				{[...item.machines].sort((a, b) => (b.seen_at ?? 0) - (a.seen_at ?? 0)).map((m) => (
+				{[...item.machines].sort((a, b) => (b.seen_at ?? 0) - (a.seen_at ?? 0)).map((m) => {
+					// A computer that is only in the private view has no public readings: its own readings are the row.
+					const shown = m.metrics.length > 0 ? m.metrics : (m.extra?.readings ?? []);
+					return (
 					<div
 						key={m.id}
-						className="grid items-center gap-x-6 gap-y-4 border-b border-border py-6 md:grid-cols-[11rem_minmax(0,1fr)_9rem]"
+						className={cn(
+							"grid items-center gap-x-6 gap-y-4 border-b border-border py-6 md:grid-cols-[11rem_minmax(0,1fr)_10rem]",
+							!m.public && "border-dashed",
+						)}
 					>
-						<h3 className="text-[0.9375rem] font-semibold">{m.label}</h3>
-						<dl className="grid grid-cols-[repeat(auto-fit,minmax(7.5rem,1fr))] gap-x-6 gap-y-4">
-							{m.metrics.map((x) => (
+<h3 className="text-base font-semibold">
+							{m.label}
+							{!m.public && <span className="block text-xs font-normal text-muted-foreground">private view only</span>}
+						</h3>
+<dl className="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-4">
+							{shown.map((x) => (
 								<div key={x.metric}>
 									<dt className="text-xs text-muted-foreground">{x.label}</dt>
 									<dd className={cn(data, "mt-0.5 text-xl font-bold")}>
@@ -391,10 +477,8 @@ function Systems({ item }: { item: SystemsItem }) {
 								</div>
 							))}
 						</dl>
-						{m.seen_at ? (
-							<p className={cn(data, "text-xs text-muted-foreground md:text-right")}>{ago(m.seen_at)}</p>
-						) : null}
-						{m.extra && (
+							{m.seen_at ? <Stamp at={m.seen_at} className="md:text-right" /> : null}
+						{m.extra && m.metrics.length > 0 && (
 							<details className="md:col-span-3">
 								<summary className="cursor-pointer text-xs text-muted-foreground">
 									Private: {m.extra.name} · {m.extra.readings.length} more readings
@@ -418,7 +502,8 @@ function Systems({ item }: { item: SystemsItem }) {
 							</details>
 						)}
 					</div>
-				))}
+					);
+				})}
 			</div>
 		</Section>
 	);
@@ -438,13 +523,14 @@ function Support({ item }: { item: SupportItem }) {
 	const value = Math.min(100, Math.max(0, item.value));
 	return (
 		<Section title={item.label}>
-			<div className="max-w-md">
-				<div className="flex items-baseline justify-between">
-					<p className={cn(data, "text-2xl leading-none font-bold")}>
+			<Tile label="How supported I feel" updated={item.updated_at} className="@container">
+				<div className="mt-4 flex flex-col gap-6 @2xl:flex-row @2xl:items-center @2xl:gap-12">
+				<div className="@2xl:w-[19rem] @2xl:shrink-0">
+				<div className="flex items-baseline">
+					<p className={cn(data, "text-5xl leading-none font-bold")}>
 						{value}
-						<span className="ml-1 text-xs font-normal text-muted-foreground">/ 100</span>
+						<span className="ml-1.5 text-sm font-normal text-muted-foreground">/ 100</span>
 					</p>
-					<p className={cn(data, "text-xs text-muted-foreground")}>Updated {ago(item.updated_at)}</p>
 				</div>
 				<div
 					role="meter"
@@ -452,7 +538,8 @@ function Support({ item }: { item: SupportItem }) {
 					aria-valuemin={0}
 					aria-valuemax={100}
 					aria-valuenow={value}
-					className="relative mt-3"
+					aria-valuetext={`${value} out of 100, from stressed (0) to content (100)`}
+					className="relative mt-5"
 				>
 					<div className="flex gap-1">
 						{SUPPORT_SEGMENTS.map((color) => (
@@ -465,16 +552,26 @@ function Support({ item }: { item: SupportItem }) {
 						style={{ left: `calc(0.5rem + (100% - 1rem) * ${value / 100})` }}
 					/>
 				</div>
+				<div className="mt-2 flex justify-between text-xs text-muted-foreground" aria-hidden>
+					<span>Stressed</span>
+					<span>Content</span>
+				</div>
+				</div>
 				{item.history && item.history.length > 1 && (
-					<TrendLine
-						points={item.history.map((h) => ({ month: h.day, value: h.value }))}
-						labelOf={(day) => dayLabel(Date.parse(`${day}T12:00:00Z`) / 1000)}
-						domain={[0, 100]}
-						format={(v) => String(Math.round(v))}
-						className="mt-5 h-20"
-					/>
+					<div className="min-w-0 flex-1">
+						<TrendLine
+							points={item.history.map((h) => ({ month: h.day, value: h.value }))}
+							labelOf={(day) => dayLabel(Date.parse(`${day}T12:00:00Z`) / 1000)}
+							edgeOf={(day) => dayKeyLabel(day)}
+							domain={[0, 100]}
+							format={(v) => String(Math.round(v))}
+							name="Support level"
+							className="h-24 @2xl:h-32"
+						/>
+					</div>
 				)}
-			</div>
+				</div>
+			</Tile>
 		</Section>
 	);
 }
@@ -506,7 +603,7 @@ function Heart({ bpm }: { bpm: number }) {
 	return (
 		<svg
 			viewBox="0 0 24 24"
-			className="heartbeat size-16 shrink-0 text-down"
+className="heartbeat size-12 shrink-0 text-down"
 			style={{ animationDuration: `${60 / rate}s` }}
 			aria-hidden
 		>
@@ -522,9 +619,9 @@ function HeartRate({ resting, latest }: { resting: HealthItem["resting_hr"]; lat
 	const hr = resting ?? latest;
 	if (!hr) return null;
 	return (
-		<Tile label={resting ? "Resting heart rate" : "Heart rate"} note={ago(hr.at)}>
-			<div className="my-auto flex flex-col gap-5 py-4">
-				<div className="flex items-center gap-5">
+<Tile label={resting ? "Resting heart rate" : "Heart rate"} note={hr.at}>
+			<div className="my-auto flex flex-col gap-3">
+				<div className="flex items-center gap-4">
 					<Heart bpm={hr.bpm} />
 					<p className={cn(data, "text-6xl leading-none font-bold")}>
 						{Math.round(hr.bpm)}
@@ -532,9 +629,7 @@ function HeartRate({ resting, latest }: { resting: HealthItem["resting_hr"]; lat
 					</p>
 				</div>
 				<p className="text-xs text-muted-foreground">
-					{resting
-						? "The latest resting reading. The heart beats at this rate."
-						: "Average over the latest hour. The heart beats at this rate."}
+					{resting ? "Latest resting reading" : "Average over the latest hour"}
 				</p>
 			</div>
 		</Tile>
@@ -542,13 +637,22 @@ function HeartRate({ resting, latest }: { resting: HealthItem["resting_hr"]; lat
 }
 
 // Daily bars; the last (today) is solid, the rest muted. Hover for the day's value.
-function DayBars({ points, format, className = "h-32" }: {
+function DayBars({ points, format, name, className = "h-32" }: {
 	points: { day: string; value: number }[];
 	format: (value: number) => string;
+	name: string;
 	className?: string;
 }) {
-	const config = { value: { label: "Value", color: "var(--muted-foreground)" } } satisfies ChartConfig;
+	const config = { value: { label: name, color: "var(--muted-foreground)" } } satisfies ChartConfig;
+	const first = points[0];
+	const last = points.at(-1);
 	return (
+		<div role="group" aria-label={name}>
+		{first && last && (
+			<p className="sr-only">
+				{name}: {points.map((p) => `${dayKeyLabel(p.day)} ${format(p.value)}`).join(", ")}.
+			</p>
+		)}
 		<ChartContainer config={config} className={cn("block aspect-auto w-full min-w-0", className)}>
 			<BarChart data={points} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} accessibilityLayer>
 				<XAxis dataKey="day" hide />
@@ -566,11 +670,18 @@ function DayBars({ points, format, className = "h-32" }: {
 				/>
 				<Bar dataKey="value" radius={[3, 3, 0, 0]} isAnimationActive={false}>
 					{points.map((p, i) => (
-						<Cell key={p.day} fill="var(--foreground)" fillOpacity={i === points.length - 1 ? 0.9 : 0.3} />
+						<Cell key={p.day} fill="var(--foreground)" fillOpacity={i === points.length - 1 ? 0.9 : 0.45} />
 					))}
 				</Bar>
 			</BarChart>
 		</ChartContainer>
+		{first && last && (
+			<div className={cn(data, "mt-1.5 flex justify-between gap-3 text-xs text-muted-foreground")} aria-hidden>
+				<span>{dayKeyLabel(first.day)}</span>
+				<span>{dayKeyLabel(last.day)}</span>
+			</div>
+		)}
+		</div>
 	);
 }
 
@@ -588,13 +699,13 @@ function Steps({ days, at }: { days: NonNullable<HealthItem["steps_daily"]>; at:
 	const today = days.at(-1);
 	const average = mean(days.slice(0, -1).filter((d) => d.value > 0).map((d) => d.value));
 	return (
-		<Tile label="Steps" note={ago(at)}>
+<Tile label="Steps" note={at}>
 			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>{whole(today?.value ?? 0)}</p>
 			<p className="mt-2 text-xs text-muted-foreground">today so far</p>
 			<p className="mt-6 text-xs text-muted-foreground">
 				Daily, last {days.length} days{average !== null && <> · average <span className={data}>{whole(average)}</span></>}
 			</p>
-			<DayBars points={days} format={whole} className="mt-3 h-28" />
+				<DayBars points={days} format={whole} name="Steps per day" className="mt-3 h-28" />
 		</Tile>
 	);
 }
@@ -606,7 +717,7 @@ function Sleep({ sleep }: { sleep: NonNullable<HealthItem["sleep"]> }) {
 	const average = mean(nights.slice(-7).filter((n) => n.value > 0).map((n) => n.value));
 	const [today, yesterday] = [lastDays(1)[0], lastDays(2)[0]];
 	return (
-		<Tile label="Sleep" note={ago(sleep.at(-1)!.ts)} dashed>
+<Tile label="Sleep" note={sleep.at(-1)!.ts} dashed>
 			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>{last ? hm(last.value) : "—"}</p>
 			<p className="mt-2 text-xs text-muted-foreground">
 				{last ? (last.day === today || last.day === yesterday ? "last night" : dayKeyLabel(last.day)) : "no recent night"}
@@ -616,10 +727,11 @@ function Sleep({ sleep }: { sleep: NonNullable<HealthItem["sleep"]> }) {
 			</p>
 			<TrendLine
 				points={nights.filter((n) => n.value > 0).map((n) => ({ month: n.day, value: n.value }))}
-				labelOf={dayKeyLabel}
-				format={hm}
-				color="var(--foreground)"
-				className="mt-3 h-28"
+		labelOf={dayKeyLabel}
+		format={hm}
+		color="var(--foreground)"
+		name="Sleep per night"
+		className="mt-3 h-28"
 			/>
 		</Tile>
 	);
@@ -644,7 +756,7 @@ function ScreenTime({ screen }: { screen: NonNullable<HealthItem["screen"]> }) {
 	const newest = Math.max(screen.total.at(-1)?.ts ?? 0, ...screen.apps.map((a) => a.points.at(-1)?.ts ?? 0));
 
 	return (
-		<Tile label="Screen time" grow={2} note={newest ? ago(newest) : undefined} dashed className="@container">
+		<Tile label="Screen time" grow={2}note={newest || undefined} dashed className="@container">
 			<div className="mt-4 flex flex-col gap-8 @2xl:flex-row @2xl:gap-12">
 				<div className="@2xl:w-[19rem] @2xl:shrink-0">
 					<p className={cn(data, "text-5xl leading-none font-bold")}>{hm(perDay.get(today) ?? 0)}</p>
@@ -678,18 +790,9 @@ function ScreenTime({ screen }: { screen: NonNullable<HealthItem["screen"]> }) {
 						</p>
 						<div role="group" aria-label="Trend range" className="flex gap-1">
 							{([7, 30] as const).map((n) => (
-								<button
-									key={n}
-									type="button"
-									aria-pressed={range === n}
-									onClick={() => setRange(n)}
-									className={cn(
-										"rounded-full px-3 py-1 text-xs",
-										range === n ? "bg-foreground font-medium text-background" : "bg-background text-muted-foreground",
-									)}
-								>
+								<Chip key={n} active={range === n} onClick={() => setRange(n)}>
 									{n} days
-								</button>
+								</Chip>
 							))}
 						</div>
 					</div>
@@ -698,6 +801,7 @@ function ScreenTime({ screen }: { screen: NonNullable<HealthItem["screen"]> }) {
 						labelOf={dayKeyLabel}
 						format={hm}
 						color="var(--foreground)"
+						name="Screen time per day"
 						className="mt-4 h-36"
 					/>
 				</div>
@@ -724,14 +828,16 @@ function Health({ item }: { item: HealthItem }) {
 // generic tile, and it says so. Each computer that writes is tracked on its own: the key decides which computer a
 // reading belongs to, so the lines are per device.
 const plain = (n: number) => (Number.isInteger(n) ? n.toLocaleString("en-US") : n.toLocaleString("en-US", { maximumFractionDigits: 2 }));
+// A feed field name as a person would say it.
+const fieldLabel = (field: string) => (field === "junk" ? "spam" : field.replace(/_/g, " "));
 type FeedDevice = FeedsItem["feeds"][number]["devices"][number];
 
-function FeedField({ f }: { f: FeedDevice["fields"][number] }) {
+function FeedField({ f, plain: justValue }: { f: FeedDevice["fields"][number]; plain: boolean }) {
 	return (
 		<div className="min-w-0">
 			<div className="flex items-baseline justify-between gap-3">
-				<span className="truncate text-xs text-muted-foreground">{f.field.replace(/_/g, " ")}</span>
-				<span className={cn(data, "shrink-0 text-xs text-muted-foreground")}>{ago(f.latest.at)}</span>
+				<span className="truncate text-xs text-muted-foreground">{justValue ? "latest" : fieldLabel(f.field)}</span>
+				<span className={cn(data, "shrink-0 text-xs text-muted-foreground")}>{stampText(f.latest.at)}</span>
 			</div>
 			<p className={cn(data, "mt-0.5 text-3xl leading-none font-bold")}>
 				{plain(f.latest.value)}
@@ -741,33 +847,200 @@ function FeedField({ f }: { f: FeedDevice["fields"][number] }) {
 				points={f.points.map((p) => ({ month: String(p.ts), value: p.value }))}
 				labelOf={(k) => new Date(Number(k) * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric" })}
 				format={(v) => `${plain(v)}${f.unit ? ` ${f.unit}` : ""}`}
-				color="var(--foreground)"
-				className="mt-2 h-16"
+					color="var(--foreground)"
+					name={fieldLabel(f.field)}
+					edges={false}
+					className="mt-2 h-16"
 			/>
 		</div>
 	);
 }
 
-function Feeds({ item }: { item: FeedsItem }) {
+// A "history" feed (a count you want to watch over time, like the email totals): a headline per device and a graph under it. The
+// hub sends one point per day for the feed's whole life; the page groups them for the range chosen.
+type FeedRow = FeedsItem["feeds"][number];
+type Pt = { ts: number; value: number };
+const RANGES = [
+	{ id: "7d", label: "7 days" },
+	{ id: "3m", label: "3 months" },
+	{ id: "all", label: "All time" },
+] as const;
+type RangeId = (typeof RANGES)[number]["id"];
+type Grain = "day" | "week" | "month";
+
+const weekKeyOf = (ts: number) => {
+	const d = new Date(ts * 1000);
+	d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // back to Monday
+	return dayKeyOf(d);
+};
+const monthKeyOf = (ts: number) => {
+	const d = new Date(ts * 1000);
+	return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+};
+
+// The points to draw for a range, and how they were grouped. A week or month is represented by its LAST value (a count's
+// state at the end of that stretch). Short histories stay daily, so a young graph isn't two dots.
+function rangePoints(daily: Pt[], range: RangeId): { points: Pt[]; grain: Grain } {
+	if (daily.length === 0) return { points: [], grain: "day" };
+	const DAY = 86400;
+	const lastTs = daily.at(-1)!.ts;
+	if (range === "7d") return { points: daily.filter((p) => p.ts > lastTs - 7 * DAY), grain: "day" };
+	const windowed = range === "3m" ? daily.filter((p) => p.ts > lastTs - 92 * DAY) : daily;
+	const spanDays = (windowed.at(-1)!.ts - windowed[0].ts) / DAY;
+	const grain: Grain = range === "3m" ? (spanDays >= 14 ? "week" : "day") : spanDays <= 28 ? "day" : spanDays <= 730 ? "week" : "month";
+	if (grain === "day") return { points: windowed, grain };
+	const buckets = new Map<string, Pt>();
+	for (const p of windowed) buckets.set(grain === "week" ? weekKeyOf(p.ts) : monthKeyOf(p.ts), p);
+	return { points: [...buckets.values()], grain };
+}
+
+const GRAIN_WORD: Record<Grain, string> = { day: "Daily", week: "Weekly", month: "Monthly" };
+const pointLabel = (grain: Grain) => (key: string) => {
+	const d = new Date(Number(key) * 1000);
+	return grain === "month"
+		? d.toLocaleDateString("en-US", { month: "short", year: "numeric" })
+		: `${grain === "week" ? "Week ending " : ""}${d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
+};
+const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
+
+function HistoryTile({ feed, extra }: { feed: FeedRow; extra: boolean }) {
+	const devices = feed.devices.filter((d) => d.fields.length > 0);
+	const [deviceId, setDeviceId] = useState(devices[0]?.id);
+	const [range, setRange] = useState<RangeId>("7d");
+	const dev = devices.find((d) => d.id === deviceId) ?? devices[0];
+	const note = feed.last_write_at ?? "waiting for the first write";
+	if (!dev) {
+		return (
+			<Tile label={feed.label} grow={2} note={note} dashed={!feed.public}>
+				<p className="mt-4 text-sm text-muted-foreground">Waiting for the first reading.</p>
+			</Tile>
+		);
+	}
+	const main = dev.fields[0]; // the feed's first field (total, for email) is the headline and the graph
+	const others = dev.fields.slice(1);
+	const { points, grain } = rangePoints(main.points, range);
+	const first = points[0];
+	const change = first && points.length > 1 ? main.latest.value - first.value : null;
+	const values = points.map((p) => p.value);
+	const lo = Math.min(...values);
+	const hi = Math.max(...values);
+	const pad = Math.max((hi - lo) * 0.15, 1);
+	const daysKnown = main.points.length;
+
 	return (
-		<Section title={`${item.label} · private`}>
+		<Tile label={feed.label} grow={2} note={note} dashed={!feed.public}>
+			<div className={cn("flex flex-wrap items-center justify-between gap-x-4 gap-y-2", (devices.length > 1 || main.points.length >= 2) && "mt-4")}>
+				{/* Choices only appear when there is something to choose. */}
+				{devices.length > 1 && (
+					<div role="group" aria-label="Account" className="flex flex-wrap gap-1">
+						{devices.map((d) => (
+							<Chip key={d.id} active={d.id === dev.id} onClick={() => setDeviceId(d.id)}>
+								{d.name}
+							</Chip>
+						))}
+					</div>
+				)}
+				{main.points.length >= 2 && (
+					<div role="group" aria-label="Range" className="flex gap-1">
+						{RANGES.map((r) => (
+							<Chip key={r.id} active={range === r.id} onClick={() => setRange(r.id)}>
+								{r.label}
+							</Chip>
+						))}
+					</div>
+				)}
+			</div>
+
+			<div className="mt-6 flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+				<div>
+					<p className={cn(data, "text-5xl leading-none font-bold")}>{plain(main.latest.value)}</p>
+					<p className="mt-2 text-xs text-muted-foreground">
+{fieldLabel(main.field)}
+						{change !== null && (
+							<>
+								{" · "}
+								<span className={data}>{signed(change)}</span>
+								{` since ${new Date(first.ts * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(main.latest.at - first.ts > 330 * 86400 ? { year: "numeric" } : {}) })}`}
+							</>
+						)}
+					</p>
+				</div>
+				{others.length > 0 && (
+					<dl className="flex flex-wrap gap-x-8 gap-y-3">
+						{others.map((f) => (
+							<div key={f.field}>
+<dt className="text-xs text-muted-foreground">{fieldLabel(f.field)}</dt>
+								<dd className={cn(data, "mt-0.5 text-xl font-bold")}>{plain(f.latest.value)}</dd>
+							</div>
+						))}
+					</dl>
+				)}
+			</div>
+
+			<div className="mt-6">
+				{points.length >= 2 ? (
+					<>
+						<p className="text-xs text-muted-foreground">
+							{GRAIN_WORD[grain]}, {range === "7d" ? "last 7 days" : range === "3m" ? "last 3 months" : "all time"}
+						</p>
+						<TrendLine
+							points={points.map((p) => ({ month: String(p.ts), value: p.value }))}
+							labelOf={pointLabel(grain)}
+							edgeOf={(k) => new Date(Number(k) * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+							format={plain}
+							name={`${feed.label}, ${fieldLabel(main.field)}`}
+							domain={[lo - pad, hi + pad]}
+							color="var(--foreground)"
+							className="mt-2 h-48"
+						/>
+					</>
+				) : (
+					<p className="text-sm text-muted-foreground">
+						History starts here: {daysKnown} {daysKnown === 1 ? "day" : "days"} recorded. The graph and its ranges appear with the second.
+					</p>
+				)}
+			</div>
+			{extra && !feed.public && <p className="mt-4 text-xs text-muted-foreground">Private view only.</p>}
+		</Tile>
+	);
+}
+
+function Feeds({ item, extra }: { item: FeedsItem; extra: boolean }) {
+	const history = item.feeds.filter((f) => f.view === "history");
+	const generic = item.feeds.filter((f) => f.view !== "history");
+	return (
+		<div className="space-y-14">
+			{history.map((f) => (
+				<Section key={f.slug} title={f.label}>
+					<div className="flex flex-wrap gap-4">
+						<HistoryTile feed={f} extra={extra} />
+					</div>
+				</Section>
+			))}
+			{generic.length > 0 && (
+		<Section title={item.label}>
 			<div className="flex flex-wrap gap-4">
-				{item.feeds.map((feed) => (
+				{generic.map((feed) => (
 					<Tile
 						key={feed.slug}
 						label={feed.label}
 						grow={feed.devices.length > 1 ? 2 : 1}
-						note={feed.last_write_at ? ago(feed.last_write_at) : "waiting for the first write"}
-						dashed
+						note={feed.last_write_at ?? "waiting for the first write"}
+						dashed={!feed.public}
 					>
 						<div className="mt-4 space-y-6">
 							{feed.devices.length === 0 && (
-								<p className="text-xs text-muted-foreground">No computer has a key for this yet: data generate {feed.slug} --source &lt;device&gt;</p>
+								<p className="text-xs text-muted-foreground">
+									{extra ? <>No computer has a key for this yet: data generate {feed.slug} --source &lt;device&gt;</> : "Nothing recorded yet."}
+								</p>
 							)}
 							{feed.devices.map((dev) => (
-								<div key={dev.id}>
+								<div key={dev.id} className={cn(extra && feed.public && !dev.public && "rounded-2xl border border-dashed border-border p-4")}>
 									<div className="flex flex-wrap items-baseline justify-between gap-x-3">
-										<h4 className="text-sm font-semibold">{dev.name}</h4>
+										<h4 className="text-sm font-semibold">
+											{dev.name}
+											{extra && feed.public && !dev.public && <span className="ml-2 text-xs font-normal text-muted-foreground">private view only</span>}
+										</h4>
 										{dev.hosts.length > 0 && (
 											<span className={cn(data, "text-xs", dev.hosts.length > 1 ? "text-down" : "text-muted-foreground")}>
 												{dev.hosts.join(", ")}
@@ -776,25 +1049,29 @@ function Feeds({ item }: { item: FeedsItem }) {
 										)}
 									</div>
 									{dev.fields.length === 0 ? (
-										<p className="mt-2 text-xs text-muted-foreground">Waiting for the first reading from this computer.</p>
+<p className="mt-2 text-xs text-muted-foreground">Nothing recorded yet.</p>
 									) : (
 										<div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-5">
-											{dev.fields.map((f) => <FeedField key={f.field} f={f} />)}
+											{dev.fields.map((f) => <FeedField key={f.field} f={f} plain={dev.fields.length === 1 && f.field === "value"} />)}
 										</div>
 									)}
 								</div>
 							))}
 						</div>
-						<p className="mt-5 text-xs text-muted-foreground">
-							{feed.view
-								? `This data type is set to use a "${feed.view}" view, which the page doesn't have yet, so this is the generic one.`
-								: "No dedicated view for this data type yet, so this is the generic one."}{" "}
-							It is only in the private view.
-						</p>
+						{extra && (
+							<p className="mt-5 text-xs text-muted-foreground">
+								{feed.view
+									? `This data type is set to use a "${feed.view}" view, which the page doesn't have yet, so this is the generic one.`
+									: "No dedicated view for this data type yet, so this is the generic one."}{" "}
+								{feed.public ? "Dashed devices are only in the private view." : "It is only in the private view."}
+							</p>
+						)}
 					</Tile>
 				))}
 			</div>
 		</Section>
+			)}
+		</div>
 	);
 }
 
@@ -938,7 +1215,7 @@ export function App() {
 				</Section>
 			),
 		},
-		feeds && { key: "feeds", updated: feeds.updated_at, node: <Feeds item={feeds} /> },
+		feeds && { key: "feeds", updated: feeds.updated_at, node: <Feeds item={feeds} extra={summary?.extra === true} /> },
 		health && { key: "health", updated: health.updated_at, node: <Health item={health} /> },
 		support && { key: "support", updated: newest([support]), node: <Support item={support} /> },
 		systems && { key: "systems", updated: newest([systems]), node: <Systems item={systems} /> },
@@ -949,7 +1226,10 @@ export function App() {
 	const note = "text-sm text-muted-foreground";
 	return (
 		<main className="mx-auto max-w-[70rem] px-6 py-12">
-			<h1 className="mb-12 text-sm text-muted-foreground">data.usmanity.com</h1>
+			<header className="mb-12 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+				<h1 className="text-2xl font-semibold tracking-tight">data.usmanity.com</h1>
+				<p className="text-xs text-muted-foreground">Newest update first</p>
+			</header>
 			{wantsExtra && (
 				<UnlockBar
 					unlocked={summary?.extra === true}
@@ -964,8 +1244,22 @@ export function App() {
 					}}
 				/>
 			)}
-			{error && <p className={note}>Couldn't load the data ({error}).</p>}
-			{!error && !summary && <p className={note}>Loading…</p>}
+			{error && (
+				<p className={note} role="alert">
+					Couldn't load the data ({error}).{" "}
+					<button type="button" className="underline underline-offset-2" onClick={() => load(store.get())}>
+						Try again
+					</button>
+					{summary && " Showing the last data that loaded."}
+				</p>
+			)}
+			{!error && !summary && (
+				<div className="flex flex-wrap gap-4 motion-safe:animate-pulse" role="status" aria-label="Loading">
+					{[2, 1, 1].map((grow, i) => (
+						<div key={i} style={{ flex: `${grow} 1 ${grow > 1 ? "30rem" : "17rem"}` }} className="h-48 rounded-3xl bg-muted" />
+					))}
+				</div>
+			)}
 			{summary && items.length === 0 && <p className={note}>Nothing here yet.</p>}
 			<div className="space-y-14">
 				{sections.map((section) => (

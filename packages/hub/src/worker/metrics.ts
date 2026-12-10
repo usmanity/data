@@ -58,7 +58,12 @@ metrics.post("/compact", requireScope("metrics:admin"), async (c) => {
 			   n = n + excluded.n`,
 		).bind(cutoff),
 		db().prepare("DELETE FROM metric_samples WHERE ts < ?").bind(cutoff),
-		db().prepare("DELETE FROM metric_hourly WHERE hour_ts < ?").bind(dropBefore),
+		// Hourly rollups older than a year are dropped, except a feed's: feeds are low-volume by design (a reading a day, say) and
+		// their long history (an "all time" graph) is the point.
+		db().prepare(
+			`DELETE FROM metric_hourly WHERE hour_ts < ?
+			 AND NOT EXISTS (SELECT 1 FROM feeds f WHERE metric_hourly.metric LIKE f.prefix || '.%')`,
+		).bind(dropBefore),
 	]);
 	return c.json({
 		hours_written: rolled.meta.changes,
@@ -183,8 +188,9 @@ metrics.get("/:source/series", requireScope(["metrics:read", "metrics:admin"]), 
 // for a sparkline. Only metrics flagged public in metric_catalog appear, and sources go out under their
 // public_label.
 export type PublicSource = {
+	public: boolean; // false: a computer that is only in the private view (the label is then its real name)
 	public_label: string;
-	kind: "computer" | "phone" | "network";
+	kind: "computer" | "phone" | "network" | "account" | "app" | "vehicle" | "sensor"; // what the source is (sources.kind in the database)
 	seen_at: number | null;
 	metrics: { metric: string; label: string; unit: string | null; value: number; ts: number; history: number[] }[];
 	// With `extra`: the real name and every latest reading that is not public.
@@ -212,7 +218,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			 WHERE s.ts >= ? AND s.metric NOT LIKE 'health.%' AND s.metric NOT LIKE 'screen.%'
 			 GROUP BY s.source, s.metric, hour ORDER BY hour`,
 		).bind(dayAgo),
-		d.prepare("SELECT id, label, public_label, kind, last_seen_at FROM sources WHERE public = 1 ORDER BY sort, id"),
+		d.prepare(`SELECT id, label, public_label, kind, last_seen_at, public FROM sources WHERE public = 1 ${extra ? "OR kind = 'computer'" : ""} ORDER BY sort, id`),
 	]);
 
 	const hist = new Map<string, number[]>();
@@ -240,7 +246,11 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 		const { results } = await d.prepare(
 			`SELECT s.source, s.metric, COALESCE(c.label, s.metric) AS label, s.unit, s.value, s.ts AS at
 			 FROM metric_samples s LEFT JOIN metric_catalog c ON c.metric = s.metric
-			 WHERE COALESCE(c.public, 0) = 0
+			 JOIN sources dev ON dev.id = s.source
+			 -- private if the metric is private OR its device is: the public flag is per metric, so a reading that is public
+			 -- on one computer (say its battery cycles) is still private on a computer that isn't published
+			 WHERE (COALESCE(c.public, 0) = 0 OR dev.public = 0)
+			   AND s.metric NOT LIKE 'health.%' AND s.metric NOT LIKE 'screen.%' AND s.metric NOT LIKE 'dev.%'
 			   AND s.ts = (SELECT MAX(ts) FROM metric_samples WHERE source = s.source AND metric = s.metric)
 			 ORDER BY s.source, COALESCE(c.sort, 100), s.metric`,
 		).all<{ source: string; metric: string; label: string; unit: string | null; value: number; at: number }>();
@@ -251,16 +261,18 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			]);
 		}
 	}
-	return (srcs.results as { id: string; label: string; public_label: string; kind: PublicSource["kind"]; last_seen_at: number | null }[])
-		.filter((s) => bySource.has(s.id))
+	return (srcs.results as { id: string; label: string; public_label: string; kind: PublicSource["kind"]; last_seen_at: number | null; public: number }[])
+		.filter((s) => bySource.has(s.id) || (extra && privateBySource.has(s.id)))
 		.map((s) => {
-			const shown = bySource.get(s.id)!;
+			const shown = bySource.get(s.id) ?? [];
+			const isPublic = s.public === 1 && shown.length > 0;
 			// When the newest reading on the card was taken, not when the device last checked in: the home
 			// network checks in every 5 minutes but its speed test only runs daily.
 			return {
-				public_label: s.public_label,
+				public: isPublic,
+				public_label: isPublic ? s.public_label : s.label, // a computer that isn't public shows under its real name, in the private view only
 				kind: s.kind,
-				seen_at: Math.max(...shown.map((m) => m.ts)),
+				seen_at: shown.length ? Math.max(...shown.map((m) => m.ts)) : s.last_seen_at,
 				metrics: shown,
 				...(extra ? { extra: { name: s.label, readings: privateBySource.get(s.id) ?? [] } } : {}),
 			};
