@@ -100,6 +100,7 @@ function Tile({
 	updated,
 	note,
 	dashed,
+	hideLabel,
 	className,
 	children,
 }: {
@@ -109,6 +110,8 @@ function Tile({
 	// A timestamp (unix seconds) shows as a freshness stamp; text shows as it is.
 	note?: number | string;
 	dashed?: boolean;
+	// Keep the label for screen readers but don't draw it (the section heading already says it).
+	hideLabel?: boolean;
 	className?: string;
 	children: ReactNode;
 }) {
@@ -124,8 +127,8 @@ function Tile({
 				className,
 			)}
 		>
-			<div className="flex flex-wrap items-baseline justify-between gap-x-4">
-				<h3 className="text-[0.9375rem] font-medium text-muted-foreground">{label}</h3>
+			<div className={cn("flex flex-wrap items-baseline justify-between gap-x-4", hideLabel && "justify-end")}>
+				<h3 className={cn("text-[0.9375rem] font-medium text-muted-foreground", hideLabel && "sr-only")}>{label}</h3>
 {typeof note === "string" ? (
 					<p className={cn(data, "text-xs text-muted-foreground")}>{note}</p>
 				) : note ? (
@@ -523,7 +526,7 @@ function Support({ item }: { item: SupportItem }) {
 	const value = Math.min(100, Math.max(0, item.value));
 	return (
 		<Section title={item.label}>
-			<Tile label="How supported I feel" updated={item.updated_at} className="@container">
+			<Tile label="How supported I feel" hideLabel updated={item.updated_at} className="@container">
 				<div className="mt-4 flex flex-col gap-6 @2xl:flex-row @2xl:items-center @2xl:gap-12">
 				<div className="@2xl:w-[19rem] @2xl:shrink-0">
 				<div className="flex items-baseline">
