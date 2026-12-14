@@ -27,6 +27,23 @@ export type MoneyItem = {
 	};
 };
 
+// How fast net worth is moving right now, in dollars per day (negative: falling), extrapolated from the monthly
+// snapshots. The aim is the number itself: closer to zero, then above it.
+export type PaceItem = {
+	kind: "pace";
+	updated_at: number;
+	id: string;
+	label: string;
+	unit: "USD/day";
+	as_of: number; // unix seconds the newest snapshot stands for
+	window_days: number; // real days `per_day` is measured over
+	per_day: number; // whole dollars, rounded to $10
+	previous: number | null; // the same rate a month earlier
+	avg_6m: number | null; // over the last 6 months
+	avg_12m: number | null; // over the last 12 months
+	history: { month: string; value: number }[]; // the rate at each month, newest last
+};
+
 // The latest change to something (e.g. a bike): what it was and when.
 export type ActivityEntry = {
 	title: string; // e.g. the bike's name
@@ -152,7 +169,7 @@ export type FeedsItem = {
 	}[];
 };
 
-export type SummaryItem = MoneyItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem | FeedsItem;
+export type SummaryItem = MoneyItem | PaceItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem | FeedsItem;
 
 // `extra: true` means the caller held a summary:extra token and this is the private view. It is never cached.
 export type Summary = { items: SummaryItem[]; generated_at: string; extra?: boolean };

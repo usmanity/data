@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, Cell, ReferenceLine, XAxis, YAxis } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
-import type { ActivityItem, FeedsItem, HealthItem, InterestItem, MoneyItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
+import type { ActivityItem, FeedsItem, HealthItem, InterestItem, MoneyItem, PaceItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
 
 // Type roles: labels and headings are Inter (the default sans); every figure, date and reading is Iosevka
 // via `font-mono`, with `tracking-wide` because Iosevka is narrow.
@@ -339,6 +339,39 @@ function Money({ item }: { item: MoneyItem }) {
 				</div>
 {item.history && <TrendLine points={item.history} zero name="Net worth" wrapClassName="@2xl:flex-1" className="h-44 @2xl:h-60" />}
 			</div>
+		</Tile>
+	);
+}
+
+// -2290 → "−$2,290", 640 → "+$640"
+const signedPerDay = (n: number) => (n === 0 ? "$0" : `${n < 0 ? "−" : "+"}$${Math.abs(n).toLocaleString("en-US")}`);
+
+// Net worth change per day, extrapolated from the monthly snapshots. The aim is the number itself: closer to zero, then
+// above it, so the graph is the rate at each month with a zero line to climb toward.
+function Pace({ item }: { item: PaceItem }) {
+	const trendPill = (label: string, n: number | null) =>
+		n === null ? null : (
+			<Pill key={label} direction={directionOf(n)}>
+				{signedPerDay(n)}/day · {label}
+			</Pill>
+		);
+	// Against a month ago: moving toward zero (or above it) is the good direction, whichever side it is on.
+	const better = item.previous === null ? null : item.per_day - item.previous;
+	return (
+		<Tile label={item.label} updated={item.updated_at}>
+			<p className={cn(data, "mt-4 text-5xl leading-none font-bold")}>
+				{signedPerDay(item.per_day)}
+				<span className="ml-2 text-sm font-normal text-muted-foreground">/ day</span>
+			</p>
+			<p className="mt-2 text-xs text-muted-foreground">
+				Over the last {item.window_days} days, to {dayLabel(item.as_of)}
+			</p>
+			<div className="mt-4 flex flex-wrap gap-2">
+				{better !== null && <Pill direction={directionOf(better)}>{signedPerDay(better)}/day vs a month ago</Pill>}
+				{trendPill("6 months", item.avg_6m)}
+				{trendPill("12 months", item.avg_12m)}
+			</div>
+			<TrendLine points={item.history} zero format={signedPerDay} name="Net worth change per day" className="mt-6 h-36" />
 		</Tile>
 	);
 }
@@ -1222,7 +1255,7 @@ export function App() {
 	useEffect(() => load(store.get()), []); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const items = summary?.items ?? [];
-	const finances = items.filter((i) => i.kind === "money" || i.kind === "interest");
+	const finances = items.filter((i) => i.kind === "money" || i.kind === "pace" || i.kind === "interest");
 	const life = items.filter((i) => i.kind === "activity");
 	const systems = items.find((i): i is SystemsItem => i.kind === "systems");
 	const health = items.find((i): i is HealthItem => i.kind === "health");
@@ -1244,7 +1277,9 @@ export function App() {
 							.map((item) =>
 								item.kind === "money" ? (
 									<Money key={item.id} item={item} />
-								) : item.kind === "interest" ? (
+								) : item.kind === "pace" ? (
+										<Pace key={item.id} item={item} />
+									) : item.kind === "interest" ? (
 									<Interest key={item.id} item={item} />
 								) : null,
 							)}

@@ -5,6 +5,7 @@ import type { Summary, SummaryItem } from "../shared/summary.ts";
 import { activeBikes, latestBikeMileage } from "./bikes.ts";
 import { interestByMonth } from "./interest.ts";
 import { feedsSummary } from "./ingest.ts";
+import { netWorthPace } from "./pace.ts";
 import { healthSummary, publicSources } from "./metrics.ts";
 import { currentSupport, supportDaily } from "./support.ts";
 
@@ -79,6 +80,19 @@ summary.get("/", async (c) => {
 					},
 				}
 				: {}),
+		});
+	}
+
+	// Net worth change per day, extrapolated from the snapshots (see pace.ts). Public: rounded to $10 a day.
+	const pace = netWorthPace(rows);
+	if (pace) {
+		items.push({
+			kind: "pace",
+			id: "networth-pace",
+			label: "Net worth per day",
+			unit: "USD/day",
+			updated_at: Math.max(...rows.map((r) => r.updated_at)),
+			...pace,
 		});
 	}
 

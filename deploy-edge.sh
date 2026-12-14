@@ -4,7 +4,7 @@
 #   ./deploy-edge.sh
 #
 # Gates, in order; any failure stops before anything is published:
-#   1. typecheck (client and worker)
+#   1. typecheck (client and worker) and the unit tests (src/worker/*.test.ts)
 #   2. ./smoke.sh (boots the app locally and checks the routes, auth and the public summary's privacy rules)
 # Then `cf deploy --mode edge`, and a check that the live site answers with the new build.
 #
@@ -25,6 +25,8 @@ echo "== deploying $(git rev-parse --short HEAD 2>/dev/null || echo '?') + $(git
 
 echo "== 1/3 typecheck"
 (cd packages/hub && ./node_modules/.bin/tsc -p tsconfig.client.json --noEmit && ./node_modules/.bin/tsc -p tsconfig.worker.json --noEmit)
+echo "== 1b/3 unit tests"
+(cd packages/hub && node --test src/worker/*.test.ts 2>&1 | grep -E "^ℹ (tests|pass|fail)")
 
 echo "== 2/3 smoke test"
 ./smoke.sh >/tmp/deploy-edge-smoke.log 2>&1 || { cat /tmp/deploy-edge-smoke.log; echo "smoke test failed: not deploying"; exit 1; }

@@ -1,0 +1,73 @@
+// Net worth change per day, extrapolated from the monthly snapshots: how fast net worth is moving right now, as dollars per
+// day. The goal it measures is the number itself: closer to zero, then positive.
+//
+// A snapshot is a month's closing net worth, so each one is dated at the end of its month. The newest snapshot is usually
+// the month in progress, taken part-way through, so it is dated when it was taken. A rate is the change between two
+// snapshots divided by the real days between their dates (not "3 months"), so a part-month never counts as a full one.
+export type PaceRow = { month: string; net_worth_cents: number; updated_at: number };
+
+const DAY = 86400;
+// The window the headline and the history use. Three months smooths a month's market swing without hiding a turn.
+export const PACE_MONTHS = 3;
+// The result is rounded to $10: the public page already shows net worth to the thousand, so a rate this coarse reveals
+// nothing the page doesn't.
+const TO_TEN = (dollars: number) => Math.round(dollars / 10) * 10 || 0; // `|| 0` turns -0 into 0
+
+// "2026-11" → noon UTC on its last day, unix seconds
+export function monthEnd(month: string): number {
+	const [y, m] = month.split("-").map(Number);
+	return Date.UTC(y, m, 0, 12) / 1000;
+}
+
+// The date each snapshot stands for: its month's end, except the newest, which stands for when it was taken if that was
+// during its own month.
+export function snapshotDates(rows: PaceRow[]): number[] {
+	const dates = rows.map((r) => monthEnd(r.month));
+	const last = rows.at(-1);
+	if (last) {
+		const taken = new Date(last.updated_at * 1000);
+		const takenMonth = `${taken.getUTCFullYear()}-${String(taken.getUTCMonth() + 1).padStart(2, "0")}`;
+		if (takenMonth === last.month && last.updated_at < dates[dates.length - 1]) dates[dates.length - 1] = last.updated_at;
+	}
+	return dates;
+}
+
+// Dollars per day between snapshot `from` and snapshot `to`, or null when there is no such pair.
+function rate(rows: PaceRow[], dates: number[], from: number, to: number): number | null {
+	if (from < 0 || to >= rows.length || from >= to) return null;
+	const days = (dates[to] - dates[from]) / DAY;
+	return days > 0 ? (rows[to].net_worth_cents - rows[from].net_worth_cents) / 100 / days : null;
+}
+
+export type Pace = {
+	as_of: number; // unix seconds the newest snapshot stands for
+	window_days: number; // real days the headline rate is measured over
+	per_day: number; // dollars per day over the last PACE_MONTHS months (negative: net worth is falling)
+	previous: number | null; // the same rate a month earlier
+	avg_6m: number | null; // dollars per day over the last 6 months
+	avg_12m: number | null; // over the last 12 months
+	history: { month: string; value: number }[]; // the PACE_MONTHS-month rate at each month, newest last (up to 24)
+};
+
+export function netWorthPace(rows: PaceRow[], months = PACE_MONTHS): Pace | null {
+	const last = rows.length - 1;
+	if (last < months) return null;
+	const dates = snapshotDates(rows);
+	const now = rate(rows, dates, last - months, last);
+	if (now === null) return null;
+	const history: Pace["history"] = [];
+	for (let i = Math.max(months, rows.length - 24); i <= last; i++) {
+		const r = rate(rows, dates, i - months, i);
+		if (r !== null) history.push({ month: rows[i].month, value: TO_TEN(r) });
+	}
+	const orNull = (r: number | null) => (r === null ? null : TO_TEN(r));
+	return {
+		as_of: dates[last],
+		window_days: Math.round((dates[last] - dates[last - months]) / DAY),
+		per_day: TO_TEN(now),
+		previous: orNull(rate(rows, dates, last - 1 - months, last - 1)),
+		avg_6m: orNull(rate(rows, dates, last - 6, last)),
+		avg_12m: orNull(rate(rows, dates, last - 12, last)),
+		history,
+	};
+}

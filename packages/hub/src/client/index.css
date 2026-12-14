@@ -102,24 +102,27 @@
 	.heartbeat { animation: none; }
 }
 
-/* An unknown reading: a dotted (dithered) bar that loads up in black, flashes a few times to say "not available",
-   then settles to gray. It plays once, when the reading goes offline. */
+/* An unknown reading: a dotted (dithered) bar that loads up in black, blinks, fades to a middle gray, blinks again,
+   then fades to its resting light gray. It plays once, when the reading goes unknown. */
+:root { --dither-rest: lightgray; }
+@media (prefers-color-scheme: dark) { :root { --dither-rest: #4a4a4a; } }
 .dither {
-	color: var(--muted-foreground);
+	--dither-mid: color-mix(in srgb, var(--foreground) 50%, var(--dither-rest));
+	color: var(--dither-rest);
 	background-image: radial-gradient(circle, currentColor 0.95px, transparent 1.15px);
 	background-size: 4px 4px;
-	animation: dither-offline 2.4s steps(24, end) both;
+	animation: dither-offline 3s steps(30, end) both;
 }
 @keyframes dither-offline {
 	0% { clip-path: inset(0 100% 0 0); opacity: 1; color: var(--foreground); }
-	35% { clip-path: inset(0 0 0 0); opacity: 1; color: var(--foreground); }
-	42% { opacity: 0.1; }
-	49% { opacity: 1; }
-	56% { opacity: 0.1; }
-	63% { opacity: 1; }
-	70% { opacity: 0.1; }
-	77% { opacity: 1; color: var(--foreground); }
-	100% { clip-path: inset(0 0 0 0); opacity: 1; color: var(--muted-foreground); }
+	30% { clip-path: inset(0 0 0 0); opacity: 1; color: var(--foreground); }
+	36% { opacity: 0.1; color: var(--foreground); }
+	42% { opacity: 1; color: var(--foreground); }
+	50% { opacity: 1; color: var(--dither-mid); }
+	56% { opacity: 0.1; color: var(--dither-mid); }
+	62% { opacity: 1; color: var(--dither-mid); }
+	82% { opacity: 1; color: var(--dither-rest); }
+	100% { clip-path: inset(0 0 0 0); opacity: 1; color: var(--dither-rest); }
 }
 @media (prefers-reduced-motion: reduce) {
 	.dither { animation: none; }
