@@ -13,7 +13,8 @@
 # and it is used instead of the full login.
 set -euo pipefail
 cd "$(dirname "$0")"
-command -v npm >/dev/null || export PATH="$HOME/.local/share/mise/installs/node/24/bin:$PATH"
+# Always Node 24, like the hub service: the unit test check below reads the output format Node 24 prints.
+export PATH="$HOME/.local/share/mise/installs/node/24/bin:$PATH"
 if [ -f "$HOME/.config/data-usmanity/cloudflare.env" ]; then
 	set -a
 	. "$HOME/.config/data-usmanity/cloudflare.env"
