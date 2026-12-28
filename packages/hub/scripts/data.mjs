@@ -6,7 +6,7 @@
 //                        [--device-label "Work MacBook"] [--rotate] [--out file] [--json]
 //   data list
 //   data revoke <feed> [--source <device>]
-//   data view <feed> <systems|history|none>               where the data type shows: systems = as readings in each computer's
+//   data view <feed> <systems|history|none>               where the data type shows: systems = as readings in each device's
 //                                                 Systems row; none = the generic Feeds tile
 //   data publish <feed> --source <device> [--public-label "Personal laptop"]
 //   data unpublish <feed> [--source <device>]
@@ -180,7 +180,7 @@ Key in a header instead of the URL (URLs end up in logs):
 	if (!db.prepare("SELECT 1 FROM feeds WHERE slug = ?").get(slug)) die(`no data type "${slug}"`);
 	db.prepare("UPDATE feeds SET view = ? WHERE slug = ?").run(view === "none" ? null : view, slug);
 	console.log(view === "systems"
-		? `"${slug}" now shows as readings in each computer's Systems row (no generic Feeds tile).`
+		? `"${slug}" now shows as readings in each device's Systems row (no generic Feeds tile).`
 		: view === "history"
 		? `"${slug}" now shows as a headline per device with a range graph (7 days, 3 months, all time); its history is kept forever.`
 		: `"${slug}" now shows as the generic Feeds tile.`);

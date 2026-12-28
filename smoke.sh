@@ -49,8 +49,9 @@ SMOKE_TOKEN="smoke-$RANDOM-$RANDOM"
 	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-batt-%"]);
 	runSql("DELETE FROM feeds WHERE slug = ?", ["smoke-batt"]);
 	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR source IN (?, ?)", ["smoke_batt.%", "smoke-laptop", "smoke-laptop-2"]);
+	runSql("DELETE FROM metric_samples WHERE source = ?", ["smoke-phone"]);
 	runSql("DELETE FROM metric_catalog WHERE metric LIKE ?", ["smoke_batt.%"]);
-	runSql("DELETE FROM sources WHERE id IN (?, ?)", ["smoke-laptop", "smoke-laptop-2"]);
+	runSql("DELETE FROM sources WHERE id IN (?, ?, ?)", ["smoke-laptop", "smoke-laptop-2", "smoke-phone"]);
 	runSql("DELETE FROM api_tokens WHERE name LIKE ?", ["feed-smoke-kinds-%"]);
 	runSql("DELETE FROM feeds WHERE slug = ?", ["smoke-kinds"]);
 	runSql("DELETE FROM metric_samples WHERE metric LIKE ? OR source LIKE ?", ["smoke_kinds.%", "smoke-k-%"]);
@@ -263,14 +264,17 @@ BATT1_KEY=$($DATA generate smoke-batt --source smoke-laptop --device-label "Real
 BATT2_KEY=$($DATA generate smoke-batt --source smoke-laptop-2 --json | jq -r .key)
 check "/api/in/smoke-batt?key=$BATT1_KEY&value=250&host=a" 200 '"device":"smoke-laptop"'
 check "/api/in/smoke-batt?key=$BATT2_KEY&value=180" 200 '"device":"smoke-laptop-2"'
+# A phone's battery sits in Systems next to the computers', in the private view until it is published.
+BATT3_KEY=$($DATA generate smoke-batt --source smoke-phone --kind phone --json | jq -r .key)
+check "/api/in/smoke-batt?key=$BATT3_KEY&value=543" 200 '"device":"smoke-phone"'
 $DATA publish smoke-batt --source smoke-laptop --public-label "Smoke Personal" >/dev/null
 SYS_PUBLIC=$(curl -s "$BASE/api/summary")
 SYS_EXTRA=$(curl -s "${EXTRA[@]}" "$BASE/api/summary")
 for want in '"label":"Smoke Personal"' '"metric":"smoke_batt.value","label":"Smoke batt"' '"value":250'; do
 	[[ $SYS_PUBLIC == *"$want"* ]] && echo "ok   public Systems has $want" || { echo "FAIL public Systems lacks $want"; fail=1; }
 done
-[[ $SYS_PUBLIC != *'smoke-laptop-2'* && $SYS_PUBLIC != *'Real Laptop Name'* && $SYS_PUBLIC != *'"value":180'* ]] && echo "ok   public Systems leaves out the unpublished laptop and real names" || { echo "FAIL public Systems leaks the other laptop"; fail=1; }
-for want in '"label":"Smoke Personal"' '"label":"smoke-laptop-2"' '"public":false' '"value":180' '"name":"Real Laptop Name"'; do
+[[ $SYS_PUBLIC != *'smoke-laptop-2'* && $SYS_PUBLIC != *'Real Laptop Name'* && $SYS_PUBLIC != *'"value":180'* && $SYS_PUBLIC != *'smoke-phone'* && $SYS_PUBLIC != *'"value":543'* ]] && echo "ok   public Systems leaves out the unpublished laptop and phone and real names" || { echo "FAIL public Systems leaks the other laptop"; fail=1; }
+for want in '"label":"Smoke Personal"' '"label":"smoke-laptop-2"' '"label":"smoke-phone"' '"public":false' '"value":180' '"value":543' '"name":"Real Laptop Name"'; do
 	[[ $SYS_EXTRA == *"$want"* ]] && echo "ok   private view Systems has $want" || { echo "FAIL private view Systems lacks $want"; fail=1; }
 done
 [[ $SYS_EXTRA != *'"slug":"smoke-batt"'* && $SYS_PUBLIC != *'"slug":"smoke-batt"'* ]] && echo "ok   a Systems feed is not also a generic Feeds tile" || { echo "FAIL Systems feed shows as a generic tile"; fail=1; }

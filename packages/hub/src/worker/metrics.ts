@@ -188,7 +188,7 @@ metrics.get("/:source/series", requireScope(["metrics:read", "metrics:admin"]), 
 // for a sparkline. Only metrics flagged public in metric_catalog appear, and sources go out under their
 // public_label.
 export type PublicSource = {
-	public: boolean; // false: a computer that is only in the private view (the label is then its real name)
+	public: boolean; // false: a computer or phone that is only in the private view (the label is then its real name)
 	public_label: string;
 	kind: "computer" | "phone" | "network" | "account" | "app" | "vehicle" | "sensor"; // what the source is (sources.kind in the database)
 	seen_at: number | null;
@@ -220,7 +220,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			 WHERE s.ts >= ? AND s.metric NOT LIKE 'health.%' AND s.metric NOT LIKE 'screen.%'
 			 GROUP BY s.source, s.metric, hour ORDER BY hour`,
 		).bind(dayAgo),
-		d.prepare(`SELECT id, label, public_label, kind, last_seen_at, offline_after_s, public FROM sources WHERE public = 1 ${extra ? "OR kind = 'computer'" : ""} ORDER BY sort, id`),
+		d.prepare(`SELECT id, label, public_label, kind, last_seen_at, offline_after_s, public FROM sources WHERE public = 1 ${extra ? "OR kind IN ('computer', 'phone')" : ""} ORDER BY sort, id`),
 	]);
 
 	const hist = new Map<string, number[]>();
@@ -273,7 +273,7 @@ export async function publicSources(extra = false): Promise<PublicSource[]> {
 			// anything. They differ for the home network: it checks in every 5 minutes but its speed test runs daily.
 			return {
 				public: isPublic,
-				public_label: isPublic ? s.public_label : s.label, // a computer that isn't public shows under its real name, in the private view only
+				public_label: isPublic ? s.public_label : s.label, // a computer or phone that isn't public shows under its real name, in the private view only
 				kind: s.kind,
 				seen_at: shown.length ? Math.max(...shown.map((m) => m.ts)) : s.last_seen_at,
 				checked_in_at: s.last_seen_at,
