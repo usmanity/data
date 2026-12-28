@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, Cell, ReferenceLine, XAxis, YAxis } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
@@ -1199,7 +1199,9 @@ function Feeds({ item, extra }: { item: FeedsItem; extra: boolean }) {
 // The private view. `?extra` on the page only ASKS for it: the data comes back only if the token the browser
 // sends holds the summary:extra scope, so adding the flag by hand to the public site shows nothing extra. The
 // token is kept in this browser (localStorage), so the form only appears when there is no token or the hub refused it.
-// The form is a normal login (username + current-password) so 1Password can save the token and fill it.
+// The form is a plain login (visible username, password, real labels) so 1Password can save the token and fill it. It
+// stays in the page and is only hidden when not needed: 1Password asks for fields not to be added and removed. No
+// autofocus either: it fires before the extension is listening, and its menu then doesn't open.
 const TOKEN_KEY = "data-extra-token";
 const store = {
 	get: () => {
@@ -1229,53 +1231,61 @@ function UnlockBar({ access, rejected, onUnlock, onLock }: {
 	onLock: () => void;
 }) {
 	const publicUrl = `${location.pathname}${location.hash}`;
-	if (access === "checking") return null;
-	if (access === "unlocked") {
-		return (
-			<div className="mb-8 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
-				<span className="font-medium text-foreground">Private view</span>
-				<span>Dashed areas are not public.</span>
-				<button type="button" className="underline underline-offset-2" onClick={onLock}>
-					Lock
+	const form = useRef<HTMLFormElement>(null);
+	useEffect(() => {
+		if (access === "unlocked") form.current?.reset();
+	}, [access]);
+	const field = cn(data, "w-full rounded-lg border border-border bg-background px-3 py-1.5 text-foreground");
+	return (
+		<>
+			{access === "unlocked" && (
+				<div className="mb-8 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
+					<span className="font-medium text-foreground">Private view</span>
+					<span>Dashed areas are not public.</span>
+					<button type="button" className="underline underline-offset-2" onClick={onLock}>
+						Lock
+					</button>
+					<a className="underline underline-offset-2" href={publicUrl}>
+						Public view
+					</a>
+				</div>
+			)}
+			<form
+				ref={form}
+				id="login"
+				name="login"
+				method="post"
+				hidden={access !== "unauthorized"}
+				className="mb-8 flex flex-wrap items-end gap-3 rounded-2xl border border-dashed border-border px-4 py-3 text-xs"
+				onSubmit={(e) => {
+					e.preventDefault();
+					// Read from the form, not React state, so a value filled in by a password manager always counts.
+					const token = String(new FormData(e.currentTarget).get("password") ?? "").trim();
+					if (token) onUnlock(token);
+				}}
+			>
+				<div className="flex-1 basis-32 space-y-1">
+					<label htmlFor="username" className="block text-muted-foreground">
+						Username
+					</label>
+					{/* Only the password is checked; the name is there so 1Password can match the login. */}
+					<input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} defaultValue="extra" className={field} />
+				</div>
+				<div className="flex-[2] basis-48 space-y-1">
+					<label htmlFor="password" className="block text-muted-foreground">
+						Password
+					</label>
+					<input id="password" name="password" type="password" autoComplete="current-password" className={field} />
+				</div>
+				<button type="submit" className="rounded-lg bg-foreground px-3 py-1.5 font-medium text-background">
+					Unlock
 				</button>
-				<a className="underline underline-offset-2" href={publicUrl}>
+				<a className="py-1.5 text-muted-foreground underline underline-offset-2" href={publicUrl}>
 					Public view
 				</a>
-			</div>
-		);
-	}
-	return (
-		<form
-			className="mb-8 flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-3 text-xs"
-			onSubmit={(e) => {
-				e.preventDefault();
-				// Read from the form, not React state, so a value filled in by a password manager always counts.
-				const token = String(new FormData(e.currentTarget).get("password") ?? "").trim();
-				if (token) onUnlock(token);
-			}}
-		>
-			<label htmlFor="extra-token" className="text-muted-foreground">
-				Private view
-			</label>
-			{/* Never typed: it names the login so password managers save and match one item. */}
-			<input type="text" name="username" autoComplete="username" value="extra" readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
-			<input
-				id="extra-token"
-				name="password"
-				type="password"
-				autoComplete="current-password"
-				autoFocus
-				placeholder="access token"
-				className={cn(data, "min-w-0 flex-1 basis-48 rounded-lg border border-border bg-background px-3 py-1.5 text-foreground")}
-			/>
-			<button type="submit" className="rounded-lg bg-foreground px-3 py-1.5 font-medium text-background">
-				Unlock
-			</button>
-			{rejected && <span role="alert" className="w-full text-down">That token didn't unlock the private view.</span>}
-			<a className="text-muted-foreground underline underline-offset-2" href={publicUrl}>
-				Public view
-			</a>
-		</form>
+				{rejected && <span role="alert" className="w-full text-down">That password didn't unlock the private view.</span>}
+			</form>
+		</>
 	);
 }
 
