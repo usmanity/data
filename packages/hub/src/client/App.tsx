@@ -1198,7 +1198,8 @@ function Feeds({ item, extra }: { item: FeedsItem; extra: boolean }) {
 
 // The private view. `?extra` on the page only ASKS for it: the data comes back only if the token the browser
 // sends holds the summary:extra scope, so adding the flag by hand to the public site shows nothing extra. The
-// token is kept in this browser (localStorage) so it is typed once per device.
+// token is kept in this browser (localStorage), so the form only appears when there is no token or the hub refused it.
+// The form is a normal login (username + current-password) so 1Password can save the token and fill it.
 const TOKEN_KEY = "data-extra-token";
 const store = {
 	get: () => {
@@ -1218,15 +1219,18 @@ const store = {
 	},
 };
 
-function UnlockBar({ unlocked, rejected, onUnlock, onLock }: {
-	unlocked: boolean;
+// "checking" = a saved token was sent and the hub has not answered yet (or could not be reached): not a refusal.
+type Access = "checking" | "unlocked" | "unauthorized";
+
+function UnlockBar({ access, rejected, onUnlock, onLock }: {
+	access: Access;
 	rejected: boolean;
 	onUnlock: (token: string) => void;
 	onLock: () => void;
 }) {
-	const [value, setValue] = useState("");
 	const publicUrl = `${location.pathname}${location.hash}`;
-	if (unlocked) {
+	if (access === "checking") return null;
+	if (access === "unlocked") {
 		return (
 			<div className="mb-8 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
 				<span className="font-medium text-foreground">Private view</span>
@@ -1245,19 +1249,23 @@ function UnlockBar({ unlocked, rejected, onUnlock, onLock }: {
 			className="mb-8 flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-3 text-xs"
 			onSubmit={(e) => {
 				e.preventDefault();
-				if (value.trim()) onUnlock(value.trim());
+				// Read from the form, not React state, so a value filled in by a password manager always counts.
+				const token = String(new FormData(e.currentTarget).get("password") ?? "").trim();
+				if (token) onUnlock(token);
 			}}
 		>
 			<label htmlFor="extra-token" className="text-muted-foreground">
 				Private view
 			</label>
+			{/* Never typed: it names the login so password managers save and match one item. */}
+			<input type="text" name="username" autoComplete="username" value="extra" readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
 			<input
 				id="extra-token"
+				name="password"
 				type="password"
-				autoComplete="off"
+				autoComplete="current-password"
+				autoFocus
 				placeholder="access token"
-				value={value}
-				onChange={(e) => setValue(e.target.value)}
 				className={cn(data, "min-w-0 flex-1 basis-48 rounded-lg border border-border bg-background px-3 py-1.5 text-foreground")}
 			/>
 			<button type="submit" className="rounded-lg bg-foreground px-3 py-1.5 font-medium text-background">
@@ -1276,6 +1284,7 @@ export function App() {
 	const [summary, setSummary] = useState<Summary | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [rejected, setRejected] = useState(false);
+	const [access, setAccess] = useState<Access>(() => (store.get() ? "checking" : "unauthorized"));
 	// The edge answers with its last kept copy when it cannot reach the hub (home); it says so in these headers.
 	const [home, setHome] = useState<{ unreachable: boolean; lastContact: number | null }>({ unreachable: false, lastContact: null });
 
@@ -1295,6 +1304,7 @@ export function App() {
 				if (wantsExtra && token) {
 					// A token that doesn't unlock anything is forgotten, so it isn't resent on every load.
 					setRejected(!body.extra);
+					setAccess(body.extra ? "unlocked" : "unauthorized");
 					if (!body.extra) store.set(null);
 				}
 			})
@@ -1367,7 +1377,7 @@ export function App() {
 			)}
 			{wantsExtra && (
 				<UnlockBar
-					unlocked={summary?.extra === true}
+					access={access}
 					rejected={rejected}
 					onUnlock={(token) => {
 						store.set(token);
