@@ -39,6 +39,63 @@ function rate(rows: PaceRow[], dates: number[], from: number, to: number): numbe
 	return days > 0 ? (rows[to].net_worth_cents - rows[from].net_worth_cents) / 100 / days : null;
 }
 
+// ---- From daily readings (networth_daily) ---------------------------------------------------------------------------
+// With a reading for every day the rate is exact: the change over exactly 90 days divided by 90, measured the same way
+// every day, so it is not a window that grows and resets each month.
+export type DailyRow = { day: string; net_worth_cents: number };
+export const DAILY_WINDOW = 90;
+export const DAILY_SERIES_DAYS = 30; // the "last 30 days" view: one point a day, each the 90-day rate as of that day
+
+const dayNumber = (day: string) => Math.floor(Date.parse(`${day}T12:00:00Z`) / (DAY * 1000));
+const dayOf = (n: number) => new Date(n * DAY * 1000).toISOString().slice(0, 10);
+
+export type DailyPace = {
+	as_of: number; // unix seconds (noon UTC) of the newest day
+	per_day: number; // dollars per day over the last 90 days
+	previous: number | null; // the same 30 days earlier
+	avg_6m: number | null; // over the last 180 days, when that much is stored
+	series: { day: string; value: number }[]; // the 90-day rate on each of the last 30 days, oldest first
+};
+
+// `rows` oldest first. A day without a reading carries the one before it. Null until the table reaches 90 days back.
+export function dailyPace(rows: DailyRow[]): DailyPace | null {
+	if (rows.length === 0) return null;
+	const days = rows.map((r) => dayNumber(r.day));
+	const last = days.at(-1)!;
+	// Value on `n`, or the nearest earlier day; null before the first reading.
+	const valueOn = (n: number): number | null => {
+		if (n < days[0]) return null;
+		let lo = 0;
+		let hi = days.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (days[mid] <= n) lo = mid;
+			else hi = mid - 1;
+		}
+		return rows[lo].net_worth_cents;
+	};
+	const rateOn = (n: number, window: number): number | null => {
+		const to = valueOn(n);
+		const from = valueOn(n - window);
+		return to === null || from === null ? null : (to - from) / 100 / window;
+	};
+	const now = rateOn(last, DAILY_WINDOW);
+	if (now === null) return null;
+	const series: DailyPace["series"] = [];
+	for (let n = last - DAILY_SERIES_DAYS + 1; n <= last; n++) {
+		const r = rateOn(n, DAILY_WINDOW);
+		if (r !== null) series.push({ day: dayOf(n), value: TO_TEN(r) });
+	}
+	const orNull = (r: number | null) => (r === null ? null : TO_TEN(r));
+	return {
+		as_of: last * DAY + DAY / 2,
+		per_day: TO_TEN(now),
+		previous: orNull(rateOn(last - 30, DAILY_WINDOW)),
+		avg_6m: orNull(rateOn(last, 180)),
+		series,
+	};
+}
+
 export type Pace = {
 	as_of: number; // unix seconds the newest snapshot stands for
 	window_days: number; // real days the headline rate is measured over
@@ -47,9 +104,33 @@ export type Pace = {
 	avg_6m: number | null; // dollars per day over the last 6 months
 	avg_12m: number | null; // over the last 12 months
 	history: { month: string; value: number }[]; // the PACE_MONTHS-month rate at each month, newest last (up to 24)
+	// The 90-day rate on each of the last 30 days, when daily readings reach back far enough; otherwise null.
+	daily: { day: string; value: number }[] | null;
 };
 
-export function netWorthPace(rows: PaceRow[], months = PACE_MONTHS): Pace | null {
+export function netWorthPace(rows: PaceRow[], daily: DailyRow[] = [], months = PACE_MONTHS): Pace | null {
+	const monthly = monthlyPace(rows, months);
+	const exact = dailyPace(daily);
+	if (!exact) return monthly && { ...monthly, daily: null };
+	const base: Pace = monthly ? { ...monthly, daily: null } : { as_of: exact.as_of, window_days: DAILY_WINDOW, per_day: 0, previous: null, avg_6m: null, avg_12m: null, history: [], daily: null };
+	// The headline and its comparisons come from the daily readings; the long monthly history stays for context, and its
+	// newest month is the headline so the graph and the number agree.
+	const history = base.history.slice();
+	const asOfMonth = new Date(exact.as_of * 1000).toISOString().slice(0, 7);
+	if (history.at(-1)?.month === asOfMonth) history[history.length - 1] = { month: asOfMonth, value: exact.per_day };
+	return {
+		...base,
+		as_of: exact.as_of,
+		window_days: DAILY_WINDOW,
+		per_day: exact.per_day,
+		previous: exact.previous,
+		avg_6m: exact.avg_6m ?? base.avg_6m,
+		history,
+		daily: exact.series.length >= 2 ? exact.series : null,
+	};
+}
+
+function monthlyPace(rows: PaceRow[], months: number): Omit<Pace, "daily"> | null {
 	const last = rows.length - 1;
 	if (last < months) return null;
 	const dates = snapshotDates(rows);

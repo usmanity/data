@@ -4,6 +4,7 @@ import { hasScope } from "./auth.ts";
 import type { Summary, SummaryItem } from "../shared/summary.ts";
 import { activeBikes, latestBikeMileage } from "./bikes.ts";
 import { interestByMonth } from "./interest.ts";
+import { currentDti, type DtiRow, ownerMonth } from "./dti.ts";
 import { feedsSummary } from "./ingest.ts";
 import { netWorthPace } from "./pace.ts";
 import { healthSummary, publicSources } from "./metrics.ts";
@@ -13,7 +14,7 @@ import { currentSupport, supportDaily } from "./support.ts";
 // No token needed: this is exactly what data.usmanity.com shows publicly.
 //
 // The private view: a request whose Bearer token holds the `summary:extra` scope also gets the exact figures,
-// the all-time low and high, card interest, and every private reading of each device, with `extra: true` set and
+// the all-time low and high, card interest, debt-to-income, and every private reading of each device, with `extra: true` set and
 // caching forbidden. Any other request (no token, a bad or revoked one, a token without that scope such as the
 // edge Worker's) gets the public view, never an error, so nothing that works today can break.
 const toThousands = (cents: number, round: (n: number) => number) =>
@@ -84,14 +85,17 @@ summary.get("/", async (c) => {
 	}
 
 	// Net worth change per day, extrapolated from the snapshots (see pace.ts). Public: rounded to $10 a day.
-	const pace = netWorthPace(rows);
+	// With daily readings (the networth-daily job) the rate is exactly 90 days; without them it falls back to the monthly snapshots.
+	const dailyRows = await db().prepare("SELECT day, net_worth_cents, updated_at FROM networth_daily ORDER BY day DESC LIMIT 400")
+		.all<{ day: string; net_worth_cents: number; updated_at: number }>().then((r) => r.results.reverse()).catch(() => []);
+	const pace = netWorthPace(rows, dailyRows);
 	if (pace) {
 		items.push({
 			kind: "pace",
 			id: "networth-pace",
 			label: "Net worth per day",
 			unit: "USD/day",
-			updated_at: Math.max(...rows.map((r) => r.updated_at)),
+			updated_at: Math.max(...rows.map((r) => r.updated_at), ...dailyRows.map((r) => r.updated_at)),
 			...pace,
 		});
 	}
@@ -125,6 +129,17 @@ summary.get("/", async (c) => {
 			loans_estimated: latestEstimate ? dollars(latestEstimate.estimated_cents) : null,
 			history: complete.slice(-12).map((m) => ({ month: m.month, value: dollars(m.charged_cents) })),
 		});
+	}
+
+	// Debt-to-income ratio (see dti.ts). Private view only: it is never read without a summary:extra token, so neither the
+	// public summary nor the edge's cached copy can carry it. Only the ratio leaves the hub, not the amounts behind it.
+	const dtiRows = extra
+		? await db().prepare("SELECT month, dti_permille, income_basis, updated_at FROM dti_monthly ORDER BY month")
+			.all<DtiRow>().then((r) => r.results).catch(() => [])
+		: [];
+	const dti = currentDti(dtiRows, ownerMonth(new Date()));
+	if (dti) {
+		items.push({ kind: "dti", id: "dti", label: "Debt-to-income", private: true, ...dti });
 	}
 
 	// The latest odometer reading. A missing or empty bikes database just leaves the card out.

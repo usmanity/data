@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, Cell, ReferenceLine, XAxis, YAxis } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
-import type { ActivityItem, FeedsItem, HealthItem, InterestItem, MoneyItem, PaceItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
+import type { ActivityItem, DtiItem, FeedsItem, HealthItem, InterestItem, MoneyItem, PaceItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
 
 // Type roles: labels and headings are Inter (the default sans); every figure, date and reading is Iosevka
 // via `font-mono`, with `tracking-wide` because Iosevka is narrow.
@@ -349,6 +349,10 @@ const signedPerDay = (n: number) => (n === 0 ? "$0" : `${n < 0 ? "−" : "+"}$${
 // Net worth change per day, extrapolated from the monthly snapshots. The aim is the number itself: closer to zero, then
 // above it, so the graph is the rate at each month with a zero line to climb toward.
 function Pace({ item }: { item: PaceItem }) {
+	// Two views of the same rate: month by month (the long view) and day by day over the last 30 days (am I moving up or down
+	// right now). The daily view is there once daily readings reach 90 days back.
+	const [view, setView] = useState<"monthly" | "daily">("monthly");
+	const showDaily = view === "daily" && item.daily !== null;
 	const trendPill = (label: string, n: number | null) =>
 		n === null ? null : (
 			<Pill key={label} direction={directionOf(n)}>
@@ -371,7 +375,26 @@ function Pace({ item }: { item: PaceItem }) {
 				{trendPill("6 months", item.avg_6m)}
 				{trendPill("12 months", item.avg_12m)}
 			</div>
-			<TrendLine points={item.history} zero format={signedPerDay} name="Net worth change per day" className="mt-6 h-36" />
+			{item.daily && (
+				<div role="group" aria-label="Range" className="mt-5 flex gap-1">
+					<Chip active={view === "monthly"} onClick={() => setView("monthly")}>
+						Monthly
+					</Chip>
+					<Chip active={view === "daily"} onClick={() => setView("daily")}>
+						Last 30 days
+					</Chip>
+				</div>
+			)}
+			<TrendLine
+				points={showDaily ? item.daily!.map((d) => ({ month: d.day, value: d.value })) : item.history}
+				labelOf={showDaily ? (day) => dayLabel(Date.parse(`${day}T12:00:00Z`) / 1000) : monthLabel}
+				edgeOf={showDaily ? (day) => dayKeyLabel(day) : undefined}
+				// The monthly view keeps a $0 line to climb toward; the 30-day view fits the data, so a small move up or down is visible.
+				zero={!showDaily}
+				format={signedPerDay}
+				name={showDaily ? "Net worth change per day, last 30 days" : "Net worth change per day, by month"}
+				className={cn("h-36", item.daily ? "mt-3" : "mt-6")}
+			/>
 		</Tile>
 	);
 }
@@ -397,6 +420,31 @@ function Interest({ item }: { item: InterestItem }) {
 				{item.loans_estimated !== null && <div>loans ~{dollars(item.loans_estimated)}/mo</div>}
 			</dl>
 {item.history && <TrendLine points={item.history} goodWhen="down" format={(v) => dollars(v)} name="Card interest" className="mt-6 h-20" />}
+		</Tile>
+	);
+}
+
+// 425 (tenths of a percent) → "42.5%"
+const permillePct = (n: number) => `${(n / 10).toFixed(1)}%`;
+
+// Debt-to-income, private view only. Lower is better, so a drop is green.
+function Dti({ item }: { item: DtiItem }) {
+	const change = item.previous ? item.permille - item.previous.permille : null;
+	return (
+		<Tile label={`${item.label} · ${monthLabel(item.month)}`} updated={item.updated_at} dashed>
+			<p className={cn(data, "mt-4 text-6xl leading-none font-bold")}>{permillePct(item.permille)}</p>
+			<p className="mt-2 text-xs text-muted-foreground">
+				Debt payments as a share of {item.income_basis === "net" ? "take-home" : "pre-tax"} pay · lower is better
+			</p>
+			{change !== null && item.previous && (
+				<div className="mt-4 flex flex-wrap gap-2">
+					<Pill direction={directionOf(-change)}>
+						{change > 0 ? "+" : change < 0 ? "−" : "±"}
+						{(Math.abs(change) / 10).toFixed(1)} pts vs {monthLabel(item.previous.month)}
+					</Pill>
+				</div>
+			)}
+			<p className="mt-4 text-xs text-muted-foreground">Private view only.</p>
 		</Tile>
 	);
 }
@@ -1255,7 +1303,7 @@ export function App() {
 	useEffect(() => load(store.get()), []); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const items = summary?.items ?? [];
-	const finances = items.filter((i) => i.kind === "money" || i.kind === "pace" || i.kind === "interest");
+	const finances = items.filter((i) => i.kind === "money" || i.kind === "pace" || i.kind === "interest" || i.kind === "dti");
 	const life = items.filter((i) => i.kind === "activity");
 	const systems = items.find((i): i is SystemsItem => i.kind === "systems");
 	const health = items.find((i): i is HealthItem => i.kind === "health");
@@ -1281,6 +1329,8 @@ export function App() {
 										<Pace key={item.id} item={item} />
 									) : item.kind === "interest" ? (
 									<Interest key={item.id} item={item} />
+								) : item.kind === "dti" ? (
+									<Dti key={item.id} item={item} />
 								) : null,
 							)}
 					</div>

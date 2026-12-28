@@ -42,6 +42,7 @@ export type PaceItem = {
 	avg_6m: number | null; // over the last 6 months
 	avg_12m: number | null; // over the last 12 months
 	history: { month: string; value: number }[]; // the rate at each month, newest last
+	daily: { day: string; value: number }[] | null; // the rate on each of the last 30 days; null until daily readings reach 90 days back
 };
 
 // The latest change to something (e.g. a bike): what it was and when.
@@ -81,6 +82,20 @@ export type InterestItem = {
 	so_far: { month: string; value: number } | null; // the month in progress, if it has charges yet
 	loans_estimated: number | null; // whole dollars per month: loan balance x APR / 12
 	history: { month: string; value: number }[]; // up to 12 complete months
+};
+
+// Debt-to-income ratio: required monthly debt payments as a share of monthly income (take-home pay when income_basis
+// is "net"). Only in the private view (a summary:extra token); the public summary never carries it. Lower is better.
+export type DtiItem = {
+	kind: "dti";
+	private: true;
+	id: string;
+	label: string;
+	updated_at: number;
+	month: string; // "YYYY-MM": the newest month that has started, never a future month's projection
+	permille: number; // tenths of a percent: 425 is 42.5%
+	income_basis: "net" | "gross";
+	previous: { month: string; permille: number } | null; // the month before it on record, for the change
 };
 
 // Public metrics (temperature, memory, disk) per device, under generic names. No hostnames, no alert
@@ -169,7 +184,7 @@ export type FeedsItem = {
 	}[];
 };
 
-export type SummaryItem = MoneyItem | PaceItem | ActivityItem | InterestItem | SystemsItem | SupportItem | HealthItem | FeedsItem;
+export type SummaryItem = MoneyItem | PaceItem | ActivityItem | InterestItem | DtiItem | SystemsItem | SupportItem | HealthItem | FeedsItem;
 
 // `extra: true` means the caller held a summary:extra token and this is the private view. It is never cached.
 export type Summary = { items: SummaryItem[]; generated_at: string; extra?: boolean };

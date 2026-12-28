@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { monthEnd, netWorthPace, snapshotDates } from "./pace.ts";
+import { dailyPace, monthEnd, netWorthPace, snapshotDates } from "./pace.ts";
 
 const row = (month: string, dollars: number, updatedAt = 0) => ({ month, net_worth_cents: dollars * 100, updated_at: updatedAt });
 const at = (iso: string) => Date.parse(iso) / 1000;
@@ -35,4 +35,46 @@ test("history has one rate per month, rounded to $10, newest last", () => {
 	assert.equal(pace.history.at(-1)?.month, "2026-10");
 	assert.ok(pace.history.every((h) => h.value % 10 === 0));
 	assert.ok(pace.avg_6m !== null && pace.avg_12m === null);
+});
+
+// ---- daily readings
+
+const days = (n: number, lastDay: string, perDay: number) =>
+	Array.from({ length: n }, (_, i) => {
+		const d = new Date(Date.parse(`${lastDay}T12:00:00Z`) - (n - 1 - i) * 86400_000).toISOString().slice(0, 10);
+		return { day: d, net_worth_cents: Math.round(-500_000_00 + perDay * 100 * i) };
+	});
+
+test("daily: a steady -$100 a day is exactly -100 over 90 days, on every day of the 30-day series", () => {
+	const pace = dailyPace(days(210, "2026-12-13", -100))!;
+	assert.equal(pace.per_day, -100);
+	assert.equal(pace.previous, -100);
+	assert.equal(pace.avg_6m, -100);
+	assert.equal(pace.series.length, 30);
+	assert.equal(pace.series.at(-1)?.day, "2026-12-13");
+	assert.ok(pace.series.every((p) => p.value === -100));
+});
+
+test("daily: nothing until the readings reach 90 days back", () => {
+	assert.equal(dailyPace(days(60, "2026-12-13", -100)), null);
+	assert.equal(dailyPace(days(91, "2026-12-13", -100))?.per_day, -100);
+	assert.equal(dailyPace([]), null);
+});
+
+test("daily: a rate that is improving shows up in the 30-day series", () => {
+	// 120 days falling $200 a day, then 30 days rising $100 a day: the 90-day rate climbs toward zero
+	const rows = days(150, "2026-12-13", 0).map((r, i) => ({ ...r, net_worth_cents: Math.round(-500_000_00 + (i < 120 ? -200 * i : -200 * 120 + 100 * (i - 120)) * 100) }));
+	const pace = dailyPace(rows)!;
+	assert.ok(pace.series.at(-1)!.value > pace.series[0].value);
+});
+
+test("daily readings replace the headline; the monthly history stays and ends at the headline", () => {
+	const rows = Array.from({ length: 10 }, (_, i) => row(`2026-${String(i + 1).padStart(2, "0")}`, -i * 3000));
+	const pace = netWorthPace(rows, days(210, "2026-10-20", -100))!;
+	assert.equal(pace.per_day, -100);
+	assert.equal(pace.window_days, 90);
+	assert.equal(pace.history.at(-1)?.value, -100);
+	assert.equal(pace.history.length, 7);
+	assert.equal(pace.daily?.length, 30);
+	assert.equal(netWorthPace(rows, days(30, "2026-10-20", -100))?.daily, null);
 });
