@@ -29,3 +29,20 @@ test("the month is the owner's (Pacific): New Year's Eve evening is still Decemb
 	assert.equal(ownerMonth(new Date("2027-01-01T04:00:00Z")), "2026-12");
 	assert.equal(ownerMonth(new Date("2027-01-01T09:00:00Z")), "2027-01");
 });
+
+test("history: started months oldest first, then up to 3 projections marked as such", () => {
+	const rows = [row("2026-11", 500), row("2026-12", 425), row("2027-01", 300), row("2027-02", 290), row("2027-03", 280), row("2027-04", 270)];
+	const dti = currentDti(rows, "2026-12")!;
+	assert.deepEqual(
+		dti.history.map((h) => [h.month, h.permille, h.projected]),
+		[["2026-11", 500, false], ["2026-12", 425, false], ["2027-01", 300, true], ["2027-02", 290, true], ["2027-03", 280, true]],
+	);
+});
+
+test("history keeps the newest 12 started months", () => {
+	const months = [...Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, "0")}`), "2027-01", "2027-02", "2027-03"];
+	const dti = currentDti(months.map((m) => row(m, 400)), "2027-03")!;
+	assert.equal(dti.history.length, 12);
+	assert.equal(dti.history[0].month, "2026-04");
+	assert.equal(dti.history.at(-1)?.month, "2027-03");
+});

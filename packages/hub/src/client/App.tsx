@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Area, AreaChart, Bar, BarChart, Cell, ReferenceLine, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, Bar, BarChart, Cell, LabelList, ReferenceLine, XAxis, YAxis } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
 import type { ActivityItem, DtiItem, FeedsItem, HealthItem, InterestItem, MoneyItem, PaceItem, Summary, SupportItem, SystemsItem } from "../shared/summary.ts";
@@ -427,25 +427,99 @@ function Interest({ item }: { item: InterestItem }) {
 // 425 (tenths of a percent) → "42.5%"
 const permillePct = (n: number) => `${(n / 10).toFixed(1)}%`;
 
-// Debt-to-income, private view only. Lower is better, so a drop is green.
+// Debt-to-income, private view only. Lower is better, so a drop is green. It gets a row of its own: the figure on
+// the left and a bar per month on the right (stacked while narrow).
 function Dti({ item }: { item: DtiItem }) {
 	const change = item.previous ? item.permille - item.previous.permille : null;
+	const history = item.history ?? [];
 	return (
-		<Tile label={`${item.label} · ${monthLabel(item.month)}`} updated={item.updated_at} dashed>
-			<p className={cn(data, "mt-4 text-6xl leading-none font-bold")}>{permillePct(item.permille)}</p>
-			<p className="mt-2 text-xs text-muted-foreground">
-				Debt payments as a share of {item.income_basis === "net" ? "take-home" : "pre-tax"} pay · lower is better
-			</p>
-			{change !== null && item.previous && (
-				<div className="mt-4 flex flex-wrap gap-2">
-					<Pill direction={directionOf(-change)}>
-						{change > 0 ? "+" : change < 0 ? "−" : "±"}
-						{(Math.abs(change) / 10).toFixed(1)} pts vs {monthLabel(item.previous.month)}
-					</Pill>
+		<Tile label={`${item.label} · ${monthLabel(item.month)}`} updated={item.updated_at} dashed className="@container">
+			<div className="mt-4 flex flex-col gap-6 @2xl:flex-row @2xl:items-end @2xl:gap-12">
+				<div className="@2xl:w-[19rem] @2xl:shrink-0">
+					<p className={cn(data, "text-6xl leading-none font-bold sm:text-7xl")}>{permillePct(item.permille)}</p>
+					<p className="mt-2 text-xs text-muted-foreground">
+						Debt payments as a share of {item.income_basis === "net" ? "take-home" : "pre-tax"} pay · lower is better
+					</p>
+					{change !== null && item.previous && (
+						<div className="mt-4 flex flex-wrap gap-2">
+							<Pill direction={directionOf(-change)}>
+								{change > 0 ? "+" : change < 0 ? "−" : "±"}
+								{(Math.abs(change) / 10).toFixed(1)} pts vs {monthLabel(item.previous.month)}
+							</Pill>
+						</div>
+					)}
+					<p className="mt-4 text-xs text-muted-foreground">Private view only.</p>
 				</div>
-			)}
-			<p className="mt-4 text-xs text-muted-foreground">Private view only.</p>
+				{history.length > 0 && <DtiBars history={history} current={item.month} />}
+			</div>
 		</Tile>
+	);
+}
+
+// One bar per month, its percentage on top. The month shown in the figure is solid, earlier months muted, and
+// projected months (entered ahead) only outlined, so a plan never reads as a result.
+function DtiBars({ history, current }: { history: NonNullable<DtiItem["history"]>; current: string }) {
+	const points = history.map((h) => ({ month: h.month, value: h.permille / 10, projected: h.projected }));
+	const config = { value: { label: "Debt-to-income", color: "var(--foreground)" } } satisfies ChartConfig;
+	const shortMonth = (m: string) => {
+		const [y, mo] = m.split("-").map(Number);
+		return new Date(Date.UTC(y, mo - 1)).toLocaleString("en-US", { month: "short", timeZone: "UTC" }) + ` ’${String(y).slice(2)}`;
+	};
+	return (
+		<div role="group" aria-label="Debt-to-income by month" className="min-w-0 @2xl:flex-1">
+			<p className="sr-only">
+				Debt-to-income by month: {points.map((p) => `${monthLabel(p.month)} ${p.value.toFixed(1)}%${p.projected ? " (projected)" : ""}`).join(", ")}.
+			</p>
+			<ChartContainer config={config} className="block aspect-auto h-44 w-full min-w-0 @2xl:h-56">
+				<BarChart data={points} margin={{ top: 22, right: 0, bottom: 0, left: 0 }} accessibilityLayer>
+					<XAxis
+						dataKey="month"
+						tickFormatter={shortMonth}
+						tickLine={false}
+						axisLine={false}
+						interval="preserveStartEnd"
+						tick={{ fill: "var(--muted-foreground)", fontSize: 11, fontFamily: "var(--font-mono)" }}
+					/>
+					<YAxis hide domain={[0, (max: number) => Math.max(max, 50)]} />
+					<ChartTooltip
+						cursor={{ fill: "var(--foreground)", fillOpacity: 0.06 }}
+						isAnimationActive={false}
+						content={
+							<ChartTooltipContent
+								hideIndicator
+								labelFormatter={(_, payload) => {
+									const p = payload?.[0]?.payload as { month?: string; projected?: boolean } | undefined;
+									return `${monthLabel(String(p?.month ?? ""))}${p?.projected ? " · projected" : ""}`;
+								}}
+								formatter={(value) => <span className={cn(data, "font-semibold text-foreground")}>{Number(value).toFixed(1)}%</span>}
+							/>
+						}
+					/>
+					<Bar dataKey="value" radius={[3, 3, 0, 0]} maxBarSize={56} isAnimationActive={false}>
+						<LabelList
+							dataKey="value"
+							position="top"
+							formatter={(v: unknown) => `${Number(v).toFixed(1)}%`}
+							fill="var(--muted-foreground)"
+							fontSize={11}
+							fontFamily="var(--font-mono)"
+						/>
+						{points.map((p) => (
+							<Cell
+								key={p.month}
+								fill="var(--foreground)"
+								fillOpacity={p.projected ? 0.08 : p.month === current ? 0.9 : 0.45}
+								stroke={p.projected ? "var(--muted-foreground)" : "none"}
+								strokeDasharray={p.projected ? "4 3" : undefined}
+							/>
+						))}
+					</Bar>
+				</BarChart>
+			</ChartContainer>
+			{points.some((p) => p.projected) && (
+				<p className="mt-1.5 text-xs text-muted-foreground">Outlined bars are projections.</p>
+			)}
+		</div>
 	);
 }
 
@@ -1324,6 +1398,8 @@ export function App() {
 
 	const items = summary?.items ?? [];
 	const finances = items.filter((i) => i.kind === "money" || i.kind === "pace" || i.kind === "interest" || i.kind === "dti");
+	// Debt-to-income sits on a row of its own under the other finance tiles.
+	const dti = items.find((i): i is DtiItem => i.kind === "dti");
 	const life = items.filter((i) => i.kind === "activity");
 	const systems = items.find((i): i is SystemsItem => i.kind === "systems");
 	const health = items.find((i): i is HealthItem => i.kind === "health");
@@ -1349,11 +1425,14 @@ export function App() {
 										<Pace key={item.id} item={item} />
 									) : item.kind === "interest" ? (
 									<Interest key={item.id} item={item} />
-								) : item.kind === "dti" ? (
-									<Dti key={item.id} item={item} />
 								) : null,
 							)}
 					</div>
+					{dti && (
+						<div className="mt-4 flex">
+							<Dti item={dti} />
+						</div>
+					)}
 				</Section>
 			),
 		},

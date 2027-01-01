@@ -9,7 +9,12 @@ export type Dti = {
 	income_basis: "net" | "gross";
 	previous: { month: string; permille: number } | null; // the month before it on record
 	updated_at: number; // newest edit to either of those rows
+	// For the chart, oldest first: up to 12 months that have started, then up to 3 projected months after them.
+	history: { month: string; permille: number; projected: boolean }[];
 };
+
+const HISTORY_MONTHS = 12;
+const PROJECTED_MONTHS = 3;
 
 // Months are the owner's, since the hub can't know a viewer's timezone (so late on the 31st, Pacific, is still that month).
 const DTI_TZ = "America/Los_Angeles";
@@ -22,11 +27,17 @@ export function currentDti(rows: DtiRow[], thisMonth: string): Dti | null {
 	const latest = started.at(-1);
 	if (!latest) return null;
 	const prior = started.at(-2);
+	const ahead = rows.filter((r) => r.month > thisMonth).slice(0, PROJECTED_MONTHS);
+	const history = [
+		...started.slice(-HISTORY_MONTHS).map((r) => ({ month: r.month, permille: r.dti_permille, projected: false })),
+		...ahead.map((r) => ({ month: r.month, permille: r.dti_permille, projected: true })),
+	];
 	return {
 		month: latest.month,
 		permille: latest.dti_permille,
 		income_basis: latest.income_basis,
 		previous: prior ? { month: prior.month, permille: prior.dti_permille } : null,
 		updated_at: Math.max(latest.updated_at, prior?.updated_at ?? 0),
+		history,
 	};
 }
