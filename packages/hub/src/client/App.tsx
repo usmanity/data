@@ -427,8 +427,8 @@ function Interest({ item }: { item: InterestItem }) {
 // 425 (tenths of a percent) → "42.5%"
 const permillePct = (n: number) => `${(n / 10).toFixed(1)}%`;
 
-// Debt-to-income, private view only. Lower is better, so a drop is green. It gets a row of its own: the figure on
-// the left and a line of the months so far on the right (stacked while narrow). Projections never show.
+// Debt-to-income, private view only. Lower is better, so a drop is green. The figure, then a line of the months so
+// far (beside it once the tile is wide). Projections never show.
 function Dti({ item }: { item: DtiItem }) {
 	const change = item.previous ? item.permille - item.previous.permille : null;
 	const history = item.history ?? [];
@@ -1342,8 +1342,6 @@ export function App() {
 
 	const items = summary?.items ?? [];
 	const finances = items.filter((i) => i.kind === "money" || i.kind === "pace" || i.kind === "interest" || i.kind === "dti");
-	// Debt-to-income sits on a row of its own under the other finance tiles.
-	const dti = items.find((i): i is DtiItem => i.kind === "dti");
 	const life = items.filter((i) => i.kind === "activity");
 	const systems = items.find((i): i is SystemsItem => i.kind === "systems");
 	const health = items.find((i): i is HealthItem => i.kind === "health");
@@ -1370,14 +1368,11 @@ export function App() {
 										<Pace key={item.id} item={item} />
 									) : item.kind === "interest" ? (
 									<Interest key={item.id} item={item} />
+								) : item.kind === "dti" ? (
+									<Dti key={item.id} item={item} />
 								) : null,
 							)}
 					</div>
-					{dti && (
-						<div className="mt-4 flex">
-							<Dti item={dti} />
-						</div>
-					)}
 				</Section>
 			),
 		},
