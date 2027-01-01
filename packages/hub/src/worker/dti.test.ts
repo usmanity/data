@@ -30,13 +30,10 @@ test("the month is the owner's (Pacific): New Year's Eve evening is still Decemb
 	assert.equal(ownerMonth(new Date("2027-01-01T09:00:00Z")), "2027-01");
 });
 
-test("history: started months oldest first, then up to 3 projections marked as such", () => {
-	const rows = [row("2026-11", 500), row("2026-12", 425), row("2027-01", 300), row("2027-02", 290), row("2027-03", 280), row("2027-04", 270)];
+test("history: started months oldest first; projected months are left out", () => {
+	const rows = [row("2026-11", 500), row("2026-12", 425), row("2027-01", 300), row("2027-02", 290)];
 	const dti = currentDti(rows, "2026-12")!;
-	assert.deepEqual(
-		dti.history.map((h) => [h.month, h.permille, h.projected]),
-		[["2026-11", 500, false], ["2026-12", 425, false], ["2027-01", 300, true], ["2027-02", 290, true], ["2027-03", 280, true]],
-	);
+	assert.deepEqual(dti.history, [{ month: "2026-11", permille: 500 }, { month: "2026-12", permille: 425 }]);
 });
 
 test("history keeps the newest 12 started months", () => {

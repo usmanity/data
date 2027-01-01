@@ -96,8 +96,8 @@ export type DtiItem = {
 	permille: number; // tenths of a percent: 425 is 42.5%
 	income_basis: "net" | "gross";
 	previous: { month: string; permille: number } | null; // the month before it on record, for the change
-	// Oldest first: up to 12 months that have started, then up to 3 projected (entered ahead) months.
-	history?: { month: string; permille: number; projected: boolean }[];
+	// Oldest first: up to 12 months that have started (never a future month's projection).
+	history?: { month: string; permille: number }[];
 };
 
 // Public metrics (temperature, memory, disk) per device, under generic names. No hostnames, no alert
